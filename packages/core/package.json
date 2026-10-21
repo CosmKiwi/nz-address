@@ -1,0 +1,19 @@
+{
+  "name": "@cosmkiwi/nz-address",
+  "version": "0.1.0",
+  "description": "Sub-millisecond, zero-API-key New Zealand address lookup engine using static binary range requests",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@cosmkiwi/nz-address-elements",
+  "version": "0.1.0",
+  "description": "Standard Web Component address autocomplete for React, Vue, and vanilla HTML",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@cosmkiwi/nz-address": "workspace:*"
+  },
+  "license": "MIT"
+}

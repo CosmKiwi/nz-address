@@ -1,0 +1,22 @@
+{
+  "name": "nz-address-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "examples/*"
+  ],
+  "scripts": {
+    "build": "bun --filter '*' run build",
+    "test": "bun --filter '*' run test",
+    "typecheck": "bun --filter '*' run typecheck",
+    "pack:addresses": "bun run --filter @cosmkiwi/nz-address-pack pack"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "bun-types": "^1.4.3",
+    "typescript": "^5.6.3"
+  },
+  "dependencies": {
+    "nodejs-polars": "^0.26.1"
+  }
+}

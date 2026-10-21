@@ -1,0 +1,363 @@
+import fs from "node:fs";
+import path from "node:path";
+import pl from "nodejs-polars";
+
+interface SuburbMeta {
+  id: number;
+  suburb: string;
+  city: string;
+  ta: string;
+}
+
+interface AddressRecord {
+  num: number;
+  suffix: number;
+  unit: number;
+  lon: number;
+  lat: number;
+}
+
+interface CorridorRecord {
+  suburbId: number;
+  typeId: number;
+  numbers: AddressRecord[];
+}
+
+interface RoadGroup {
+  roadName: string;
+  corridors: CorridorRecord[];
+}
+
+export async function packAddresses(csvPath: string, outDir: string) {
+  console.time("⏱️  Total Normalized Build Time");
+  fs.mkdirSync(outDir, { recursive: true });
+
+  console.log(`Reading LINZ address data from: ${csvPath}`);
+
+  let df = pl.readCSV(csvPath, {
+    columns: [
+      "address_id",
+      "address_number",
+      "address_number_suffix",
+      "unit",
+      "road_name",
+      "road_name_type",
+      "suburb_locality",
+      "town_city",
+      "territorial_authority",
+      "address_lifecycle",
+      "shape",
+    ],
+  });
+
+  console.log(`Total rows read from CSV: ${df.height.toLocaleString()}`);
+
+  df = df.filter(pl.col("address_lifecycle").eq(pl.lit("Current")));
+  console.log(`Ingesting ${df.height.toLocaleString()} current addresses...`);
+
+  const records = df.toRecords();
+
+  // 1. Intern strings & track unique road types
+  const stringMap = new Map<string, number>();
+  const stringPoolBuffers: Buffer[] = [];
+  let currentStringOffset = 0;
+
+  function internString(str: string): number {
+    const s = str.trim();
+    if (stringMap.has(s)) return stringMap.get(s)!;
+    const buf = Buffer.from(s + "\0", "utf8");
+    stringPoolBuffers.push(buf);
+    const offset = currentStringOffset;
+    stringMap.set(s, offset);
+    currentStringOffset += buf.length;
+    return offset;
+  }
+
+  const roadTypeMap = new Map<string, number>();
+  let nextTypeId = 1;
+
+  function getRoadTypeId(rawType: string): number {
+    const t = rawType.trim().toUpperCase();
+    if (!t) return 0;
+    if (!roadTypeMap.has(t)) {
+      roadTypeMap.set(t, nextTypeId++);
+    }
+    return roadTypeMap.get(t)!;
+  }
+
+  // 2. Suburbs lookup
+  const suburbMap = new Map<string, SuburbMeta>();
+  let nextSuburbId = 1;
+
+  // 3. Hierarchical Grouping: Road Name -> Corridors -> Numbers
+  const roadMap = new Map<string, RoadGroup>();
+
+  for (let i = 0; i < records.length; i++) {
+    const row = records[i];
+    const rawRoadName = String(row.road_name || "")
+      .trim()
+      .toLowerCase();
+    if (!rawRoadName) continue;
+
+    // Parse WKT "POINT (173.0352563333 -40.86479353962494)"
+    const shapeStr = String(row.shape || "");
+    const spaceIdx = shapeStr.indexOf(" ", 7);
+    const closeParenIdx = shapeStr.indexOf(")", spaceIdx);
+    if (spaceIdx === -1 || closeParenIdx === -1) continue;
+
+    const lon = Number.parseFloat(shapeStr.slice(7, spaceIdx));
+    const lat = Number.parseFloat(shapeStr.slice(spaceIdx + 1, closeParenIdx));
+    if (Number.isNaN(lon) || Number.isNaN(lat)) continue;
+
+    // Suburb registration
+    const suburbStr = String(row.suburb_locality || "").trim();
+    const cityStr = String(row.town_city || "").trim();
+    const taStr = String(row.territorial_authority || "").trim();
+    const subKey = `${suburbStr}:${cityStr}:${taStr}`.toLowerCase();
+
+    let subMeta = suburbMap.get(subKey);
+    if (!subMeta) {
+      subMeta = {
+        id: nextSuburbId++,
+        suburb: suburbStr,
+        city: cityStr,
+        ta: taStr,
+      };
+      suburbMap.set(subKey, subMeta);
+    }
+
+    const typeId = getRoadTypeId(String(row.road_name_type || ""));
+
+    let road = roadMap.get(rawRoadName);
+    if (!road) {
+      road = { roadName: rawRoadName, corridors: [] };
+      roadMap.set(rawRoadName, road);
+    }
+
+    let corridor = road.corridors.find(
+      (c) => c.suburbId === subMeta.id && c.typeId === typeId,
+    );
+    if (!corridor) {
+      corridor = { suburbId: subMeta.id, typeId, numbers: [] };
+      road.corridors.push(corridor);
+    }
+
+    const parsedNum = Number.parseInt(String(row.address_number), 10);
+    const num =
+      !Number.isNaN(parsedNum) && parsedNum >= 0 && parsedNum <= 65535
+        ? parsedNum
+        : 0;
+    const suffixStr = String(row.address_number_suffix || "")
+      .trim()
+      .toUpperCase();
+    const suffix = suffixStr.length > 0 ? suffixStr.charCodeAt(0) : 0;
+    const unit = Number.parseInt(String(row.unit), 10) || 0;
+
+    corridor.numbers.push({
+      num,
+      suffix,
+      unit: unit <= 255 ? unit : 0,
+      lon,
+      lat,
+    });
+  }
+
+  // Sort distinct road names alphabetically for instant O(log N) binary search
+  const sortedRoadNames = Array.from(roadMap.values()).sort((a, b) =>
+    a.roadName.localeCompare(b.roadName),
+  );
+
+  let totalCorridors = 0;
+  let totalAddresses = 0;
+  for (const r of sortedRoadNames) {
+    totalCorridors += r.corridors.length;
+    for (const c of r.corridors) totalAddresses += c.numbers.length;
+  }
+
+  console.log(
+    `✅ Extracted ${sortedRoadNames.length.toLocaleString()} unique road names.`,
+  );
+  console.log(
+    `✅ Extracted ${totalCorridors.toLocaleString()} unique neighborhood corridors.`,
+  );
+  console.log(
+    `✅ Extracted ${suburbMap.size.toLocaleString()} unique localities.`,
+  );
+
+  // 4. Emit suburbs.bin (16 bytes per entry, sorted by id)
+  const SUBURB_ENTRY_SIZE = 16;
+  const suburbsBuf = Buffer.alloc(suburbMap.size * SUBURB_ENTRY_SIZE);
+  const sortedSuburbs = Array.from(suburbMap.values()).sort(
+    (a, b) => a.id - b.id,
+  );
+
+  let subBufOffset = 0;
+  for (const s of sortedSuburbs) {
+    const sOff = internString(s.suburb);
+    const cOff = internString(s.city);
+    const tOff = internString(s.ta);
+
+    suburbsBuf.writeUInt16LE(s.id, subBufOffset + 0);
+    suburbsBuf.writeUInt16LE(0, subBufOffset + 2); // padding
+    suburbsBuf.writeUInt32LE(sOff, subBufOffset + 4);
+    suburbsBuf.writeUInt32LE(cOff, subBufOffset + 8);
+    suburbsBuf.writeUInt32LE(tOff, subBufOffset + 12);
+    subBufOffset += SUBURB_ENTRY_SIZE;
+  }
+
+  // 5. Emit road_names.bin (10 bytes), corridors.bin (16 bytes), numbers.bin (8 bytes)
+  const ROAD_NAME_ENTRY_SIZE = 10;
+  const CORRIDOR_ENTRY_SIZE = 16;
+  const NUMBER_ENTRY_SIZE = 8;
+
+  const roadNamesBuf = Buffer.alloc(
+    sortedRoadNames.length * ROAD_NAME_ENTRY_SIZE,
+  );
+  const corridorsBuf = Buffer.alloc(totalCorridors * CORRIDOR_ENTRY_SIZE);
+  const numbersBuf = Buffer.alloc(totalAddresses * NUMBER_ENTRY_SIZE);
+
+  let roadNamesOffset = 0;
+  let corridorsOffset = 0;
+  let numbersOffset = 0;
+  let corridorIndexCounter = 0;
+
+  for (const r of sortedRoadNames) {
+    const nameOff = internString(r.roadName);
+    const nameLen = Buffer.byteLength(r.roadName, "utf8");
+    const corridorCount = Math.min(r.corridors.length, 255);
+    const startCorridorIndex = corridorIndexCounter;
+
+    // Write road_names.bin entry (10 bytes)
+    roadNamesBuf.writeUInt32LE(nameOff, roadNamesOffset + 0);
+    roadNamesBuf.writeUInt8(nameLen, roadNamesOffset + 4);
+    roadNamesBuf.writeUInt8(corridorCount, roadNamesOffset + 5);
+    roadNamesBuf.writeUInt32LE(startCorridorIndex, roadNamesOffset + 6);
+    roadNamesOffset += ROAD_NAME_ENTRY_SIZE;
+
+    // Process each physical corridor sharing this name
+    for (const c of r.corridors) {
+      c.numbers.sort((a, b) => a.num - b.num || a.suffix - b.suffix);
+
+      let sumLon = 0;
+      let sumLat = 0;
+      const count = Math.min(c.numbers.length, 65535);
+
+      for (let i = 0; i < count; i++) {
+        sumLon += c.numbers[i].lon;
+        sumLat += c.numbers[i].lat;
+      }
+
+      const centroidLon = count > 0 ? sumLon / count : 174.0;
+      const centroidLat = count > 0 ? sumLat / count : -41.0;
+
+      // Quantize centroid to uint16 (NZ bbox: Lon 166-179°, Lat -48 to -34°)
+      const qLon = Math.max(
+        0,
+        Math.min(65535, Math.round(((centroidLon - 166.0) / 13.0) * 65535)),
+      );
+      const qLat = Math.max(
+        0,
+        Math.min(65535, Math.round(((centroidLat - -48.0) / 14.0) * 65535)),
+      );
+
+      const leafStartByte = numbersOffset;
+
+      // Pack 8-byte address structs
+      for (let i = 0; i < count; i++) {
+        const item = c.numbers[i];
+        const dx = Math.max(
+          -32768,
+          Math.min(32767, Math.round((item.lon - centroidLon) / 0.00001)),
+        );
+        const dy = Math.max(
+          -32768,
+          Math.min(32767, Math.round((item.lat - centroidLat) / 0.00001)),
+        );
+
+        numbersBuf.writeUInt16LE(item.num, numbersOffset + 0);
+        numbersBuf.writeUInt8(item.suffix, numbersOffset + 2);
+        numbersBuf.writeUInt8(item.unit, numbersOffset + 3);
+        numbersBuf.writeInt16LE(dx, numbersOffset + 4);
+        numbersBuf.writeInt16LE(dy, numbersOffset + 6);
+        numbersOffset += NUMBER_ENTRY_SIZE;
+      }
+
+      // Write corridors.bin entry (16 bytes aligned)
+      corridorsBuf.writeUInt16LE(c.suburbId, corridorsOffset + 0);
+      corridorsBuf.writeUInt8(c.typeId, corridorsOffset + 2);
+      corridorsBuf.writeUInt8(0, corridorsOffset + 3); // flags
+      corridorsBuf.writeUInt16LE(count, corridorsOffset + 4);
+      corridorsBuf.writeUInt16LE(qLon, corridorsOffset + 6);
+      corridorsBuf.writeUInt16LE(qLat, corridorsOffset + 8);
+      corridorsBuf.writeUInt16LE(0, corridorsOffset + 10); // padding
+      corridorsBuf.writeUInt32LE(leafStartByte, corridorsOffset + 12);
+
+      corridorsOffset += CORRIDOR_ENTRY_SIZE;
+      corridorIndexCounter++;
+    }
+  }
+
+  // 6. Final string pool & manifest
+  const finalStringsBuf = Buffer.concat(stringPoolBuffers);
+
+  fs.writeFileSync(path.join(outDir, "suburbs.bin"), suburbsBuf);
+  fs.writeFileSync(path.join(outDir, "road_names.bin"), roadNamesBuf);
+  fs.writeFileSync(path.join(outDir, "corridors.bin"), corridorsBuf);
+  fs.writeFileSync(
+    path.join(outDir, "numbers.bin"),
+    numbersBuf.subarray(0, numbersOffset),
+  );
+  fs.writeFileSync(path.join(outDir, "strings.bin"), finalStringsBuf);
+
+  const reverseTypeMap = Object.fromEntries(
+    Array.from(roadTypeMap.entries()).map(([k, v]) => [v, k]),
+  );
+
+  const manifest = {
+    version: "3.0",
+    created_at: new Date().toISOString(),
+    road_names_count: sortedRoadNames.length,
+    corridors_count: totalCorridors,
+    suburbs_count: suburbMap.size,
+    addresses_count: totalAddresses,
+    road_name_entry_bytes: ROAD_NAME_ENTRY_SIZE,
+    corridor_entry_bytes: CORRIDOR_ENTRY_SIZE,
+    number_entry_bytes: NUMBER_ENTRY_SIZE,
+    street_type_map: reverseTypeMap,
+  };
+
+  fs.writeFileSync(
+    path.join(outDir, "manifest.json"),
+    JSON.stringify(manifest, null, 2),
+  );
+
+  console.timeEnd("⏱️  Total Normalized Build Time");
+  console.log("\n📦 Generated Artifact Sizes:");
+  console.log(
+    `  - road_names.bin : ${(roadNamesBuf.byteLength / 1024).toFixed(2)} KB (${sortedRoadNames.length.toLocaleString()} unique road names)`,
+  );
+  console.log(
+    `  - corridors.bin  : ${(corridorsBuf.byteLength / 1024).toFixed(2)} KB (${totalCorridors.toLocaleString()} corridors)`,
+  );
+  console.log(
+    `  - suburbs.bin    : ${(suburbsBuf.byteLength / 1024).toFixed(2)} KB (${suburbMap.size.toLocaleString()} localities)`,
+  );
+  console.log(
+    `  - strings.bin    : ${(finalStringsBuf.byteLength / 1024).toFixed(2)} KB`,
+  );
+  console.log(
+    `  - numbers.bin    : ${(numbersOffset / 1024 / 1024).toFixed(2)} MB (${totalAddresses.toLocaleString()} addresses)`,
+  );
+}
+
+const args = process.argv.slice(2);
+const inputPath = args[0] || "./data/nz-addresses.csv";
+const outDir = args[1] || "./search_index";
+
+console.log(`Target input: ${path.resolve(inputPath)}`);
+console.log(`Target output: ${path.resolve(outDir)}`);
+
+packAddresses(path.resolve(inputPath), path.resolve(outDir)).catch((err) => {
+  console.error("❌ Build failed:", err);
+  process.exit(1);
+});
