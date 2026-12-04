@@ -65,6 +65,35 @@ const nearest = await nz.reverseGeocode(-41.290659, 174.78167);
 </script>
 ```
 
+### 4. Edge REST API & MCP Server (`https://cosm.kiwi/nz-address`)
+
+For server-to-server callers, ultra-lightweight mobile pages, or AI agents that need grounded NZ coordinates without downloading the client index:
+
+```bash
+# Forward search & geocode
+curl "https://cosm.kiwi/nz-address/api/search?q=55+Cable+Street+Wellington"
+
+# Reverse geocode (lat, lon -> nearest LINZ address + distance in metres)
+curl "https://cosm.kiwi/nz-address/api/reverse?lat=-41.290659&lon=174.78167"
+```
+
+**MCP Endpoint (JSON-RPC 2.0 over HTTP):** `POST https://cosm.kiwi/nz-address/mcp`
+
+Exposes three tools backed directly by R2 byte-range reads:
+* `nz_address_search` — Search NZ street corridors and addresses (supports macrons, SH1/Mt/St/dual-city aliases, and typo fallback).
+* `nz_address_geocode` — Resolve a NZ street address to exact LINZ WGS84 coordinates.
+* `nz_address_reverse_geocode` — Find the nearest LINZ street address(es) for any `(lat, lon)` with distance in metres.
+
+```json
+{
+  "mcpServers": {
+    "nz-address": {
+      "url": "https://cosm.kiwi/nz-address/mcp"
+    }
+  }
+}
+```
+
 ---
 
 ## Hosting, Fair Use & Self-Hosting (BYO Bucket)
