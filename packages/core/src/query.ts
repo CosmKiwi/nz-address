@@ -54,12 +54,136 @@ export const STREET_TYPE_ABBREVIATIONS: Record<string, string> = {
 };
 
 /**
- * Parses a natural NZ address input such as:
- * - "14"
- * - "14B Oriental Parade"
- * - "2/14B Oriental Pde, Wellington"
- * - "Unit 2, 14 Oriental Parade"
- * - "Oriental Parade"
+ * Dual Māori/English and historic NZ city/locality aliases (folded ASCII keys).
+ */
+export const NZ_LOCALITY_ALIASES: Array<[string, string]> = [
+  ["te whanganui-a-tara", "wellington"],
+  ["te whanganui a tara", "wellington"],
+  ["poneke", "wellington"],
+  ["tamaki makaurau", "auckland"],
+  ["otautahi", "christchurch"],
+  ["kirikiriroa", "hamilton"],
+  ["otepoti", "dunedin"],
+  ["wanganui", "whanganui"],
+  ["pito-one", "petone"],
+  ["ahuriri", "napier"],
+  ["ngamotu", "new plymouth"],
+  ["whakatu", "nelson"],
+  ["waiharakeke", "blenheim"],
+  ["waihopai", "invercargill"],
+  ["rakiura", "stewart island"],
+  ["taupo-nui-a-tia", "taupo"],
+];
+
+/**
+ * Normalizes NZ highway shorthands (SH1 / State Highway 1), road name prefixes
+ * (Mt -> Mount, Pt -> Point, Saint -> St), and dual Māori/English locality names.
+ */
+export function normalizeRoadQuery(input: string): string {
+  let q = foldText(input.replace(/,/g, " ").replace(/\s+/g, " "));
+  if (!q) return "";
+
+  // Replace historic road/city spelling anywhere; replace other dual city names
+  // only when they appear as a trailing locality token (so e.g. "Poneke Drive" still works).
+  if (q.includes("wanganui")) {
+    q = q.split("wanganui").join("whanganui");
+  }
+  for (const [alias, canonical] of NZ_LOCALITY_ALIASES) {
+    if (alias === "wanganui") continue;
+    const suffix = ` ${alias}`;
+    if (q.endsWith(suffix)) {
+      q = `${q.slice(0, -suffix.length)} ${canonical}`;
+    } else if (q.includes(` ${alias} `)) {
+      q = q.split(` ${alias} `).join(` ${canonical} `);
+    }
+  }
+
+  // LINZ stores State Highways as road_name="<num>" + road_name_type="State Highway"
+  // Normalize "sh1 ...", "sh 1 ...", "state highway 1 ..." -> "1 state highway ..."
+  q = q.replace(
+    /^(?:sh|state\s+highway)\s*(\d+[a-z]?)(?=$|\s)/,
+    "$1 state highway",
+  );
+
+  // LINZ stores "Mount ..." (not "Mt ...") and "Point ..." (not "Pt ...")
+  q = q.replace(/^mt\s+/, "mount ");
+  q = q.replace(/^pt\s+/, "point ");
+
+  // LINZ stores "St Johns" (not "Saint Johns")
+  q = q.replace(/^saint\s+/, "st ");
+
+  return q.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Bounded Damerau-Levenshtein distance (supports insertions, deletions,
+ * substitutions, and adjacent transpositions). Returns maxDist + 1 if exceeded.
+ */
+export function boundedEditDistance(
+  a: string,
+  b: string,
+  maxDist: number,
+): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+
+  const dp: number[][] = Array.from({ length: m + 1 }, () =>
+    new Array<number>(n + 1).fill(0),
+  );
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    let rowMin = maxDist + 1;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost,
+      );
+      if (
+        i > 1 &&
+        j > 1 &&
+        a[i - 1] === b[j - 2] &&
+        a[i - 2] === b[j - 1]
+      ) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+
+  return dp[m][n];
+}
+
+/**
+ * Great-circle Haversine distance in metres between two WGS84 coordinates.
+ */
+export function haversineMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const R = 6371000;
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const sinLat = Math.sin(dLat / 2);
+  const sinLon = Math.sin(dLon / 2);
+  const a =
+    sinLat * sinLat +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * sinLon * sinLon;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Parses a natural NZ address input (number-first, unit/number, or street-first).
  */
 export function parseAddressQuery(input: string): ParsedAddressQuery {
   const raw = input;
@@ -68,7 +192,7 @@ export function parseAddressQuery(input: string): ParsedAddressQuery {
     return { raw, numberPart: null, roadQuery: "" };
   }
 
-  // Case 1: "Unit 2, 14B Oriental..." or "Flat 2 14 Oriental..."
+  // Case 1: "Unit 2, 14B ..." or "Flat 2 14 ..."
   const unitWordMatch = trimmed.match(
     /^(?:unit|flat|apt|apartment|suite)\s+(\d{1,3})[\s,/-]+(\d{1,5})([a-zA-Z])?(?:-\d{1,5})?(?:[\s,]+(.*))?$/i,
   );
@@ -89,7 +213,7 @@ export function parseAddressQuery(input: string): ParsedAddressQuery {
     };
   }
 
-  // Case 2: "2/14B Oriental..." or "14B Oriental..." or "14-16 Oriental..." or "14"
+  // Case 2: "2/14B ...", "14B ...", "14-16 ...", or "14"
   const leadingNumMatch = trimmed.match(
     /^(?:(\d{1,3})\s*\/\s*)?(\d{1,5})([a-zA-Z])?(?:-\d{1,5})?(?:$|[\s,]+(.*))$/,
   );
@@ -108,7 +232,7 @@ export function parseAddressQuery(input: string): ParsedAddressQuery {
     };
   }
 
-  // Case 3: Street-first query ("Oriental Parade", "Queen St Auckland")
+  // Case 3: Street-first query
   return {
     raw,
     numberPart: null,
@@ -170,7 +294,6 @@ export function matchLeaves(
         continue;
       }
 
-      // Prefix match on base number (e.g. typing "14" matches "140", "142")
       if (
         parsed.unit === undefined &&
         parsed.suffix === undefined &&
@@ -206,7 +329,6 @@ export function matchLeaves(
     };
   }
 
-  // Fallback: return the nearest valid numbers on this corridor
   if (parsed) {
     const targetNum = parsed.num;
     const nearest = [...leaves]
@@ -231,6 +353,9 @@ export function matchLeaves(
 }
 
 export function formatCorridorStreet(corridor: CorridorResult): string {
+  if (corridor.roadType === "State Highway") {
+    return `State Highway ${corridor.roadName}`;
+  }
   return corridor.roadType
     ? `${corridor.roadName} ${corridor.roadType}`
     : corridor.roadName;

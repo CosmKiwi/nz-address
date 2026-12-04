@@ -30,11 +30,10 @@ const search = new NZAddressSearch({
 });
 
 const queries = [
-  "14 oriental pde wellington",
-  "450 queen st auckland",
+  "55 cable st wellington",
+  "1 molesworth st wellington",
   "mangere",
   "māngere",
-  "2/10 mount eden rd",
 ];
 
 for (const q of queries) {

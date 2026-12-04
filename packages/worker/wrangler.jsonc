@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nz-address-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "routes": [
+    {
+      "pattern": "cosm.kiwi/nz-address*",
+      "zone_name": "cosm.kiwi"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ADDRESS_BUCKET",
+      "bucket_name": "nz-address"
+    }
+  ],
+  "vars": {
+    "BASE_PATH": "/nz-address",
+    "R2_PREFIX": "v1"
+  }
+}

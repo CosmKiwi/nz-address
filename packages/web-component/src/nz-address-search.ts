@@ -266,7 +266,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
   get placeholder(): string {
     return (
       this.getAttribute("placeholder") ||
-      "Start typing a NZ address (e.g. 14 Oriental Parade)"
+      "Enter a New Zealand address..."
     );
   }
   set placeholder(val: string) {
@@ -731,7 +731,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       const street = formatCorridorStreet(this.activeCorridor);
       this.chipEl.classList.remove("hidden");
       this.chipLabelEl.textContent = street;
-      this.inputEl.placeholder = `House / unit no. (e.g. 14B) on ${street}`;
+      this.inputEl.placeholder = `House or unit number on ${street}...`;
     } else {
       this.chipEl.classList.add("hidden");
       this.inputEl.placeholder = this.placeholder;
@@ -823,7 +823,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       this.parsedQuery?.numberPart &&
       this.parsedQuery.roadQuery.length < 2
     ) {
-      this.dropdownEl.innerHTML = `<div class="hint">Keep typing street name (e.g. <strong>${escapeHtml(this.parsedQuery.numberPart.raw)} Oriental Parade</strong>)...</div>`;
+      this.dropdownEl.innerHTML = `<div class="hint">Keep typing the street name...</div>`;
       this.dropdownEl.classList.remove("hidden");
       return;
     }

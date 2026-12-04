@@ -23,9 +23,8 @@
 	<header class="hero">
 		<h1>@cosmkiwi/nz-address</h1>
 		<p>
-			Zero-API-key New Zealand address autocomplete (2.43M LINZ addresses). Type naturally — e.g.
-			<code>450 Queen St Auckland</code>, <code>140 Oriental Pde</code>, <code>Māngere</code>, or
-			just a street name.
+			Zero-API-key New Zealand address autocomplete backed by 2.43M LINZ addresses, static binary
+			indexes, and HTTP 206 Range requests.
 		</p>
 	</header>
 

@@ -1,4 +1,8 @@
-import { parseAddressQuery } from "./query.js";
+import {
+  haversineMeters,
+  parseAddressQuery,
+  resolveAddress,
+} from "./query.js";
 import { fetchByteRange } from "./range.js";
 import { BinaryIndexReader } from "./reader.js";
 import type {
@@ -6,11 +10,14 @@ import type {
   CorridorResult,
   LoadNumbersResult,
   NZAddressOptions,
+  ReverseGeocodeMatch,
+  ReverseGeocodeOptions,
+  ReverseGeocodeResult,
   SearchCorridorsOptions,
   SmartSearchResult,
 } from "./types.js";
 
-const DEFAULT_CDN = "https://data.cosmkiwi.nz/nz-address/v1";
+const DEFAULT_CDN = "https://cosm.kiwi/nz-address/data";
 
 export class NZAddressSearch {
   private cdnUrl: string;
@@ -172,6 +179,68 @@ export class NZAddressSearch {
       byteLength,
       fromCache: false,
       durationMs: performance.now() - t0,
+    };
+  }
+
+  /**
+   * Reverse geocode a WGS84 (lat, lon) coordinate to the nearest NZ LINZ address(es).
+   * Scans corridor centroids locally (~1 ms), Range-fetches the nearest corridors,
+   * and ranks exact leaf coordinates by Haversine distance in metres.
+   */
+  async reverseGeocode(
+    lat: number,
+    lon: number,
+    options: ReverseGeocodeOptions = {},
+  ): Promise<ReverseGeocodeResult> {
+    await this.init();
+    const maxResults = options.maxResults ?? 5;
+    const probeCorridors = options.probeCorridors ?? 5;
+    const maxDistanceMeters = options.maxDistanceMeters ?? 5000;
+
+    const t1 = performance.now();
+    const nearestCorridors = this.reader!.findNearestCorridors(
+      lat,
+      lon,
+      probeCorridors,
+    );
+    const stage1Ms = performance.now() - t1;
+
+    const t2 = performance.now();
+    const slices = await Promise.all(
+      nearestCorridors.map(async (corridor) => ({
+        corridor,
+        stats: await this.loadNumbersWithStats(corridor),
+      })),
+    );
+    const stage2Ms = performance.now() - t2;
+
+    let rangeBytes = 0;
+    const candidates: ReverseGeocodeMatch[] = [];
+    for (const { corridor, stats } of slices) {
+      rangeBytes += stats.byteLength;
+      for (const leaf of stats.leaves) {
+        const dist = haversineMeters(lat, lon, leaf.lat, leaf.lon);
+        if (dist <= maxDistanceMeters) {
+          candidates.push({
+            address: resolveAddress(corridor, leaf),
+            distanceMeters: Number(dist.toFixed(1)),
+          });
+        }
+      }
+    }
+
+    candidates.sort((a, b) => a.distanceMeters - b.distanceMeters);
+
+    return {
+      lat,
+      lon,
+      matches: candidates.slice(0, maxResults),
+      telemetry: {
+        stage1Ms: Number(stage1Ms.toFixed(2)),
+        stage2Ms: Number(stage2Ms.toFixed(2)),
+        rangeBytes,
+        corridorsProbed: nearestCorridors.length,
+      },
     };
   }
 }

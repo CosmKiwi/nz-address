@@ -50,9 +50,37 @@ export interface ResolvedAddress {
   lat: number;
 }
 
+export interface ReverseGeocodeMatch {
+  address: ResolvedAddress;
+  distanceMeters: number;
+}
+
+export interface ReverseGeocodeOptions {
+  /** Maximum number of nearest addresses to return (default 5). */
+  maxResults?: number;
+  /** Number of nearest corridor centroids to Range-fetch (default 5). */
+  probeCorridors?: number;
+  /** Optional maximum distance cutoff in metres (default 5000). */
+  maxDistanceMeters?: number;
+}
+
+export interface ReverseGeocodeResult {
+  lat: number;
+  lon: number;
+  matches: ReverseGeocodeMatch[];
+  telemetry: {
+    stage1Ms: number;
+    stage2Ms: number;
+    rangeBytes: number;
+    corridorsProbed: number;
+  };
+}
+
 export interface SearchCorridorsOptions {
   maxResults?: number;
   minMaxNum?: number;
+  /** Enable typo and mid-string fallback when exact prefix search finds 0 matches (default true). */
+  fuzzyFallback?: boolean;
 }
 
 export interface SmartSearchResult {

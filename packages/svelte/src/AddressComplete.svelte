@@ -16,7 +16,7 @@
     cdnUrl,
     client,
     value = $bindable(""),
-    placeholder = "Start typing a NZ address (e.g. 14 Oriental Parade)",
+    placeholder = "Enter a New Zealand address...",
     maxResults = 8,
     speculativePrefetch = true,
     disabled = false,
@@ -356,7 +356,7 @@
       {disabled}
       value={activeCorridor ? numberInput : value}
       placeholder={activeCorridor
-        ? `House / unit no. (e.g. 14B) on ${formatCorridorStreet(activeCorridor)}`
+        ? `House or unit number on ${formatCorridorStreet(activeCorridor)}...`
         : placeholder}
       oninput={handleInput}
       onfocus={handleFocus}
@@ -460,7 +460,7 @@
 
       {:else if parsedQuery?.numberPart && parsedQuery.roadQuery.length < 2}
         <div class="nz-addr-hint">
-          Keep typing street name (e.g. <strong>{parsedQuery.numberPart.raw} Oriental Parade</strong>)...
+          Keep typing the street name...
         </div>
 
       {:else if corridors.length > 0}
