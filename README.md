@@ -121,6 +121,47 @@ const nz = new NZAddressSearch({
 
 ---
 
+## Methodology & Binary Format
+
+Rather than hosting a relational or full-text database, `@cosmkiwi/nz-address-pack` normalizes the 743 MB LINZ CSV (`2,430,755` current addresses) into **five fixed-stride, little-endian binary arrays** (~20.5 MB total) split across two access tiers:
+
+### 1. Packed Binary Layout
+
+**Stage 1 — In-Memory Street Index (~1.9 MB uncompressed, loaded once):**
+
+| File | Stride | Records | Size | Layout (Little-Endian) |
+|---|---|---:|---:|---|
+| `road_names.bin` | 10 B | 32,466 | 317 KB | `uint32 nameOffset`, `uint8 nameLen`, `uint8 corridorCount`, `uint32 corridorStartIndex` — sorted in strict ascending NFD-folded ASCII order. |
+| `corridors.bin` | 16 B | 81,103 | 1.24 MB | `uint16 suburbId`, `uint8 typeId`, `uint8 flags`, `uint16 leafCount`, `uint16 qLon`, `uint16 qLat`, `uint16 maxNum`, `uint32 leafOffset`. One record per unique `(road, streetType, suburb)`. |
+| `suburbs.bin` | 16 B | 3,464 | 54 KB | `uint16 id`, `uint16 pad`, `uint32 suburbOff`, `uint32 cityOff`, `uint32 taOff`. |
+| `strings.bin` | var | — | 310 KB | Deduplicated, null-terminated UTF-8 string pool preserving official LINZ casing and macrons. |
+
+**Stage 2 — On-Demand Address Leaves (fetched via HTTP `206` Range):**
+
+| File | Stride | Records | Size | Layout (Little-Endian) |
+|---|---|---:|---:|---|
+| `numbers.bin` | 8 B | 2,430,755 | 18.55 MB | `uint16 num`, `uint8 suffixAscii`, `uint8 unit`, `int16 dx`, `int16 dy` — grouped contiguously per corridor and sorted by `(num, suffix, unit)`. |
+
+**Coordinate Quantization (~1 m precision in 4 bytes/address):**
+* Each corridor's centroid is quantized into two `uint16` values (`qLon`, `qLat`) over New Zealand's bounding box (`166°..179°E`, `-48°..-34°S`).
+* Each individual address stores `int16` deltas (`dx`, `dy`) relative to the **decoded quantized corridor centroid** in `0.00001°` (~1.1 m) steps, eliminating quantization drift while compressing 16-byte float64 coordinates down to 4 bytes.
+
+### 2. Query Execution
+
+1. **Single-Box Parsing & Normalization:** Leading house/unit tokens (`55`, `14B`, `Unit 2, 14`) are separated from the street query. Diacritics/macrons are NFD-folded, NZ shorthands (`SH10`, `Mt`, `Saint`, `Pde`, `Tce`) and trailing dual Māori/English city aliases (`Pōneke`, `Te Whanganui-a-Tara`, `Tāmaki Makaurau`, `Ōtautahi`) are normalized.
+2. **Stage 1 — `O(log N)` Binary Prefix Search (`< 0.5 ms`):**
+   * `BinaryIndexReader` bisects `road_names.bin` (~15 comparisons) using longest-prefix token matching so multi-word roads (`Mount Eden`, `Te Atatu`) resolve directly while trailing tokens filter by street type, suburb, and city.
+   * When a house number is present, corridors with `maxNum < num` are pruned immediately at zero extra cost.
+   * Results are ranked by exact road-name match and property density (`leafCount`). If prefix search returns 0 hits, a bounded Damerau-Levenshtein + mid-string fallback runs automatically and marks `roadMatchType: "fuzzy"`.
+3. **Stage 2 — Selective Byte-Range Fetch (`~240 B – 2 KB`):**
+   * Using `corridor.leafOffset` and `corridor.leafCount * 8`, the browser client (or Edge Worker via native `R2Bucket.get(..., { range })`) fetches only that corridor's slice of `numbers.bin`.
+   * The 8-byte leaf records are unpacked zero-copy via `DataView`, matched against the requested number/unit (`exact`, `prefix`, or `nearest`), and cached per corridor ID.
+4. **Reverse Geocoding (`lat, lon` → nearest LINZ address):**
+   * Validates finite WGS84 bounds and short-circuits coordinates outside New Zealand's bounding box with 0 Range reads.
+   * Scans all 81,103 corridor centroids in memory (~3–5 ms), Range-fetches the nearest corridors in parallel, and ranks exact unpacked leaf coordinates by Haversine distance in metres.
+
+---
+
 ## Licensing & LINZ Data Attribution
 
 * **Code:** [MIT License](./LICENSE)
