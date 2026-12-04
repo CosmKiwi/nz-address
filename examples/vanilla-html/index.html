@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@cosmkiwi/nz-address-elements — Vanilla HTML Demo</title>
+    <style>
+      body {
+        margin: 0;
+        background: #f8fafc;
+        color: #0f172a;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      main {
+        max-width: 680px;
+        margin: 3rem auto;
+        padding: 0 1.25rem;
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
+      }
+      h1 {
+        margin: 0 0 0.4rem;
+        font-size: 1.6rem;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0;
+        color: #475569;
+        line-height: 1.5;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 1.25rem;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      }
+      .card h2 {
+        margin: 0 0 0.75rem;
+        font-size: 0.9rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #64748b;
+      }
+      pre {
+        margin: 0;
+        padding: 0.75rem;
+        background: #f8fafc;
+        border-radius: 8px;
+        overflow-x: auto;
+        font-size: 0.85rem;
+      }
+      ul {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        font-size: 0.84rem;
+      }
+      li {
+        padding: 0.35rem 0.5rem;
+        background: #f8fafc;
+        border-radius: 6px;
+        font-family: ui-monospace, SFMono-Regular, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>&lt;nz-address-search&gt;</h1>
+        <p>
+          Zero-dependency vanilla Web Component (2.43M LINZ addresses). No framework or bundler required.
+        </p>
+      </header>
+
+      <section class="card">
+        <h2>NZ Address</h2>
+        <nz-address-search
+          id="addr"
+          cdn-url="/index-data"
+          placeholder="Try 1/34 Montgomery St, 55 Cable St, or Māngere..."
+        ></nz-address-search>
+      </section>
+
+      <section class="card" id="result-card" hidden>
+        <h2>Selected Address</h2>
+        <pre id="result-json"></pre>
+      </section>
+
+      <section class="card">
+        <h2>Live Telemetry</h2>
+        <ul id="telemetry-log">
+          <li>Focus or type above to inspect Stage 1 ms &amp; Stage 2 HTTP 206 bytes...</li>
+        </ul>
+      </section>
+    </main>
+
+    <script type="module" src="/nz-address-search.bundle.js"></script>
+    <script type="module">
+      const el = document.getElementById("addr");
+      const resultCard = document.getElementById("result-card");
+      const resultJson = document.getElementById("result-json");
+      const logEl = document.getElementById("telemetry-log");
+      const logs = [];
+
+      el.addEventListener("select", (e) => {
+        resultCard.hidden = false;
+        resultJson.textContent = JSON.stringify(e.detail, null, 2);
+      });
+
+      el.addEventListener("telemetry", (e) => {
+        const t = e.detail;
+        const bytes =
+          t.byteLength !== undefined
+            ? t.fromCache
+              ? " [cache hit 0 B]"
+              : ` [${t.byteLength.toLocaleString()} B]`
+            : "";
+        const q = t.query ? ` "${t.query}"` : "";
+        const cnt = t.resultCount !== undefined ? ` -> ${t.resultCount}` : "";
+        logs.unshift(`${t.stage}: ${t.durationMs.toFixed(2)} ms${bytes}${q}${cnt}`);
+        logEl.innerHTML = logs
+          .slice(0, 10)
+          .map((line) => `<li>${line}</li>`)
+          .join("");
+      });
+    </script>
+  </body>
+</html>

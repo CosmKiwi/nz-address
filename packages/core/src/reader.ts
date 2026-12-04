@@ -1,4 +1,9 @@
-import type { CorridorResult, AddressLeaf } from "./types.js";
+import { foldText, STREET_TYPE_ABBREVIATIONS } from "./query.js";
+import type {
+  AddressLeaf,
+  CorridorResult,
+  SearchCorridorsOptions,
+} from "./types.js";
 
 export class BinaryIndexReader {
   private roadNamesBuf: DataView;
@@ -48,38 +53,53 @@ export class BinaryIndexReader {
     const name = this.decoder.decode(
       this.stringsBuf.subarray(nameOff, nameOff + nameLen),
     );
-    return { name, corridorCount, corridorStartIndex };
+    return {
+      name,
+      foldedName: foldText(name),
+      corridorCount,
+      corridorStartIndex,
+    };
   }
 
-  searchRoads(query: string, maxResults = 10): CorridorResult[] {
-    const q = query.trim().toLowerCase();
-    if (q.length < 2) return [];
-
+  private findFirstRoadIndex(foldedPrefix: string): number {
     let low = 0;
     let high = this.roadNameCount - 1;
     let matchIdx = -1;
 
-    // Binary search for earliest matching prefix
     while (low <= high) {
       const mid = (low + high) >> 1;
-      const { name } = this.getRoadName(mid);
-      if (name.startsWith(q)) {
+      const { foldedName } = this.getRoadName(mid);
+      if (foldedName.startsWith(foldedPrefix)) {
         matchIdx = mid;
         high = mid - 1;
-      } else if (name < q) {
+      } else if (foldedName < foldedPrefix) {
         low = mid + 1;
       } else {
         high = mid - 1;
       }
     }
 
-    if (matchIdx === -1) return [];
+    return matchIdx;
+  }
 
+  private collectCorridors(
+    foldedPrefix: string,
+    matchIdx: number,
+    extraTokens: string[],
+    minMaxNum?: number,
+  ): CorridorResult[] {
     const results: CorridorResult[] = [];
+    const normalizedExtra = extraTokens.map((t) => {
+      const f = foldText(t);
+      return { raw: f, expanded: STREET_TYPE_ABBREVIATIONS[f] || f };
+    });
+
     for (let i = matchIdx; i < this.roadNameCount; i++) {
       const road = this.getRoadName(i);
-      if (!road.name.startsWith(q)) break;
+      if (!road.foldedName.startsWith(foldedPrefix)) break;
 
+      // If there are extra tokens (like "parade", "wellington"), prefer exact road name match
+      // or road name prefix match where remaining tokens match roadType / suburb / cityOrTa
       for (let c = 0; c < road.corridorCount; c++) {
         const cOffset = (road.corridorStartIndex + c) * 16;
         const suburbId = this.corridorsBuf.getUint16(cOffset + 0, true);
@@ -87,12 +107,30 @@ export class BinaryIndexReader {
         const leafCount = this.corridorsBuf.getUint16(cOffset + 4, true);
         const qLon = this.corridorsBuf.getUint16(cOffset + 6, true);
         const qLat = this.corridorsBuf.getUint16(cOffset + 8, true);
+        const maxNum = this.corridorsBuf.getUint16(cOffset + 10, true);
         const leafOffset = this.corridorsBuf.getUint32(cOffset + 12, true);
+
+        // Zero-cost Stage 1 pruning using maxNum packed in corridors.bin
+        if (minMaxNum && maxNum > 0 && maxNum < minMaxNum) {
+          continue;
+        }
+
+        const meta = this.getSuburb(suburbId);
+        const roadType = this.manifest.street_type_map?.[typeId] || "";
+
+        if (normalizedExtra.length > 0) {
+          const haystack = foldText(
+            `${road.name} ${roadType} ${meta.suburb} ${meta.cityOrTa}`,
+          );
+          const allMatch = normalizedExtra.every(
+            (tok) =>
+              haystack.includes(tok.raw) || haystack.includes(tok.expanded),
+          );
+          if (!allMatch) continue;
+        }
 
         const centroidLon = 166.0 + (qLon / 65535.0) * 13.0;
         const centroidLat = -48.0 + (qLat / 65535.0) * 14.0;
-        const meta = this.getSuburb(suburbId);
-        const roadType = this.manifest.street_type_map?.[typeId] || "";
 
         results.push({
           id: road.corridorStartIndex + c,
@@ -102,15 +140,67 @@ export class BinaryIndexReader {
           cityOrTa: meta.cityOrTa,
           leafCount,
           leafOffset,
+          maxNum,
           centroidLon,
           centroidLat,
         });
       }
     }
 
-    // Sort by property density so primary corridors rank above minor spurs
+    return results;
+  }
+
+  searchRoads(
+    query: string,
+    maxResultsOrOptions: number | SearchCorridorsOptions = 10,
+  ): CorridorResult[] {
+    const maxResults =
+      typeof maxResultsOrOptions === "number"
+        ? maxResultsOrOptions
+        : (maxResultsOrOptions.maxResults ?? 10);
+    const minMaxNum =
+      typeof maxResultsOrOptions === "number"
+        ? undefined
+        : maxResultsOrOptions.minMaxNum;
+
+    const cleaned = foldText(query.replace(/,/g, " ").replace(/\s+/g, " "));
+    if (cleaned.length < 2) return [];
+
+    const tokens = cleaned.split(" ").filter(Boolean);
+    let results: CorridorResult[] = [];
+
+    // Try longest token prefix first so multi-word road names (e.g. "Mount Eden", "Te Atatu")
+    // match directly, then fall back to shorter prefixes with remaining tokens as locality/type filters.
+    for (let split = tokens.length; split >= 1; split--) {
+      const roadPrefix = tokens.slice(0, split).join(" ");
+      if (roadPrefix.length < 2) continue;
+
+      const matchIdx = this.findFirstRoadIndex(roadPrefix);
+      if (matchIdx === -1) continue;
+
+      const extraTokens = tokens.slice(split);
+      const candidates = this.collectCorridors(
+        roadPrefix,
+        matchIdx,
+        extraTokens,
+        minMaxNum,
+      );
+
+      if (candidates.length > 0) {
+        results = candidates;
+        break;
+      }
+    }
+
+    // Sort by exact road name match first, then property density so primary corridors rank above spurs
+    const firstToken = tokens[0];
     return results
-      .sort((a, b) => b.leafCount - a.leafCount)
+      .sort((a, b) => {
+        const aExact = foldText(a.roadName) === firstToken ? 1 : 0;
+        const bExact = foldText(b.roadName) === firstToken ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+        return b.leafCount - a.leafCount;
+      })
       .slice(0, maxResults);
   }
 

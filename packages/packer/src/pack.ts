@@ -24,11 +24,54 @@ interface CorridorRecord {
 }
 
 interface RoadGroup {
-  roadName: string;
+  searchKey: string;
+  displayName: string;
   corridors: CorridorRecord[];
 }
 
-export async function packAddresses(csvPath: string, outDir: string) {
+const LINZ_ATTRIBUTION = `LINZ Data Attribution
+=====================
+This package utilizes address point data and spatial metadata sourced from the
+Land Information New Zealand (LINZ) Data Service:
+- Layer: NZ Addresses (Layer ID: 123113)
+- License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+- Copyright: Crown Copyright (Land Information New Zealand)
+
+Reuse and Redistribution Notice:
+You are free to use this data within personal, civic, or commercial applications,
+provided attribution to Land Information New Zealand is retained.
+`;
+
+/**
+ * Strips diacritics/macrons and lowercases for deterministic ASCII binary search.
+ */
+export function foldSearchKey(str: string): string {
+  return str
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Converts ALL-CAPS LINZ street types (e.g. "STATE HIGHWAY", "PARADE") to Title Case.
+ */
+function toTitleCase(str: string): string {
+  return str
+    .trim()
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export interface PackOptions {
+  dataVersion?: string;
+}
+
+export async function packAddresses(
+  csvPath: string,
+  outDir: string,
+  options: PackOptions = {},
+) {
   console.time("⏱️  Total Normalized Build Time");
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -77,7 +120,7 @@ export async function packAddresses(csvPath: string, outDir: string) {
   let nextTypeId = 1;
 
   function getRoadTypeId(rawType: string): number {
-    const t = rawType.trim().toUpperCase();
+    const t = toTitleCase(rawType);
     if (!t) return 0;
     if (!roadTypeMap.has(t)) {
       roadTypeMap.set(t, nextTypeId++);
@@ -89,15 +132,14 @@ export async function packAddresses(csvPath: string, outDir: string) {
   const suburbMap = new Map<string, SuburbMeta>();
   let nextSuburbId = 1;
 
-  // 3. Hierarchical Grouping: Road Name -> Corridors -> Numbers
+  // 3. Hierarchical Grouping: Road Name (folded key) -> Corridors -> Numbers
   const roadMap = new Map<string, RoadGroup>();
 
   for (let i = 0; i < records.length; i++) {
     const row = records[i];
-    const rawRoadName = String(row.road_name || "")
-      .trim()
-      .toLowerCase();
-    if (!rawRoadName) continue;
+    const displayRoadName = String(row.road_name || "").trim();
+    const searchKey = foldSearchKey(displayRoadName);
+    if (!searchKey) continue;
 
     // Parse WKT "POINT (173.0352563333 -40.86479353962494)"
     const shapeStr = String(row.shape || "");
@@ -128,10 +170,17 @@ export async function packAddresses(csvPath: string, outDir: string) {
 
     const typeId = getRoadTypeId(String(row.road_name_type || ""));
 
-    let road = roadMap.get(rawRoadName);
+    let road = roadMap.get(searchKey);
     if (!road) {
-      road = { roadName: rawRoadName, corridors: [] };
-      roadMap.set(rawRoadName, road);
+      road = { searchKey, displayName: displayRoadName, corridors: [] };
+      roadMap.set(searchKey, road);
+    } else if (
+      displayRoadName !== road.displayName &&
+      displayRoadName.normalize("NFC") !== displayRoadName.normalize("NFD") &&
+      road.displayName.normalize("NFC") === road.displayName.normalize("NFD")
+    ) {
+      // Prefer macron-bearing official LINZ display spelling when both variants exist
+      road.displayName = displayRoadName;
     }
 
     let corridor = road.corridors.find(
@@ -162,9 +211,9 @@ export async function packAddresses(csvPath: string, outDir: string) {
     });
   }
 
-  // Sort distinct road names alphabetically for instant O(log N) binary search
+  // Sort strictly by UTF-16 code-unit order on folded ASCII keys to match reader binary search (<)
   const sortedRoadNames = Array.from(roadMap.values()).sort((a, b) =>
-    a.roadName.localeCompare(b.roadName),
+    a.searchKey < b.searchKey ? -1 : a.searchKey > b.searchKey ? 1 : 0,
   );
 
   let totalCorridors = 0;
@@ -222,8 +271,8 @@ export async function packAddresses(csvPath: string, outDir: string) {
   let corridorIndexCounter = 0;
 
   for (const r of sortedRoadNames) {
-    const nameOff = internString(r.roadName);
-    const nameLen = Buffer.byteLength(r.roadName, "utf8");
+    const nameOff = internString(r.displayName);
+    const nameLen = Buffer.byteLength(r.displayName, "utf8");
     const corridorCount = Math.min(r.corridors.length, 255);
     const startCorridorIndex = corridorIndexCounter;
 
@@ -236,15 +285,19 @@ export async function packAddresses(csvPath: string, outDir: string) {
 
     // Process each physical corridor sharing this name
     for (const c of r.corridors) {
-      c.numbers.sort((a, b) => a.num - b.num || a.suffix - b.suffix);
+      c.numbers.sort(
+        (a, b) => a.num - b.num || a.suffix - b.suffix || a.unit - b.unit,
+      );
 
       let sumLon = 0;
       let sumLat = 0;
+      let maxNum = 0;
       const count = Math.min(c.numbers.length, 65535);
 
       for (let i = 0; i < count; i++) {
         sumLon += c.numbers[i].lon;
         sumLat += c.numbers[i].lat;
+        if (c.numbers[i].num > maxNum) maxNum = c.numbers[i].num;
       }
 
       const centroidLon = count > 0 ? sumLon / count : 174.0;
@@ -260,6 +313,10 @@ export async function packAddresses(csvPath: string, outDir: string) {
         Math.min(65535, Math.round(((centroidLat - -48.0) / 14.0) * 65535)),
       );
 
+      // Compute leaf deltas relative to the decoded quantized centroid to eliminate quantization drift
+      const decodedCentroidLon = 166.0 + (qLon / 65535.0) * 13.0;
+      const decodedCentroidLat = -48.0 + (qLat / 65535.0) * 14.0;
+
       const leafStartByte = numbersOffset;
 
       // Pack 8-byte address structs
@@ -267,11 +324,17 @@ export async function packAddresses(csvPath: string, outDir: string) {
         const item = c.numbers[i];
         const dx = Math.max(
           -32768,
-          Math.min(32767, Math.round((item.lon - centroidLon) / 0.00001)),
+          Math.min(
+            32767,
+            Math.round((item.lon - decodedCentroidLon) / 0.00001),
+          ),
         );
         const dy = Math.max(
           -32768,
-          Math.min(32767, Math.round((item.lat - centroidLat) / 0.00001)),
+          Math.min(
+            32767,
+            Math.round((item.lat - decodedCentroidLat) / 0.00001),
+          ),
         );
 
         numbersBuf.writeUInt16LE(item.num, numbersOffset + 0);
@@ -283,13 +346,14 @@ export async function packAddresses(csvPath: string, outDir: string) {
       }
 
       // Write corridors.bin entry (16 bytes aligned)
+      // +10 stores maxNum (uint16) in the previously unused padding slot
       corridorsBuf.writeUInt16LE(c.suburbId, corridorsOffset + 0);
       corridorsBuf.writeUInt8(c.typeId, corridorsOffset + 2);
       corridorsBuf.writeUInt8(0, corridorsOffset + 3); // flags
       corridorsBuf.writeUInt16LE(count, corridorsOffset + 4);
       corridorsBuf.writeUInt16LE(qLon, corridorsOffset + 6);
       corridorsBuf.writeUInt16LE(qLat, corridorsOffset + 8);
-      corridorsBuf.writeUInt16LE(0, corridorsOffset + 10); // padding
+      corridorsBuf.writeUInt16LE(maxNum, corridorsOffset + 10);
       corridorsBuf.writeUInt32LE(leafStartByte, corridorsOffset + 12);
 
       corridorsOffset += CORRIDOR_ENTRY_SIZE;
@@ -297,7 +361,7 @@ export async function packAddresses(csvPath: string, outDir: string) {
     }
   }
 
-  // 6. Final string pool & manifest
+  // 6. Final string pool, manifest & LINZ attribution
   const finalStringsBuf = Buffer.concat(stringPoolBuffers);
 
   fs.writeFileSync(path.join(outDir, "suburbs.bin"), suburbsBuf);
@@ -308,14 +372,19 @@ export async function packAddresses(csvPath: string, outDir: string) {
     numbersBuf.subarray(0, numbersOffset),
   );
   fs.writeFileSync(path.join(outDir, "strings.bin"), finalStringsBuf);
+  fs.writeFileSync(path.join(outDir, "LINZ_ATTRIBUTION.txt"), LINZ_ATTRIBUTION);
 
   const reverseTypeMap = Object.fromEntries(
     Array.from(roadTypeMap.entries()).map(([k, v]) => [v, k]),
   );
 
+  const now = new Date();
+  const defaultDataVersion = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-LINZ`;
+
   const manifest = {
-    version: "3.0",
-    created_at: new Date().toISOString(),
+    version: "3.1",
+    data_version: options.dataVersion || defaultDataVersion,
+    created_at: now.toISOString(),
     road_names_count: sortedRoadNames.length,
     corridors_count: totalCorridors,
     suburbs_count: suburbMap.size,
@@ -349,15 +418,3 @@ export async function packAddresses(csvPath: string, outDir: string) {
     `  - numbers.bin    : ${(numbersOffset / 1024 / 1024).toFixed(2)} MB (${totalAddresses.toLocaleString()} addresses)`,
   );
 }
-
-const args = process.argv.slice(2);
-const inputPath = args[0] || "./data/nz-addresses.csv";
-const outDir = args[1] || "./search_index";
-
-console.log(`Target input: ${path.resolve(inputPath)}`);
-console.log(`Target output: ${path.resolve(outDir)}`);
-
-packAddresses(path.resolve(inputPath), path.resolve(outDir)).catch((err) => {
-  console.error("❌ Build failed:", err);
-  process.exit(1);
-});

@@ -5,6 +5,17 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./bundle": "./dist/nz-address-search.bundle.js"
+  },
+  "scripts": {
+    "build": "tsc && bun build ./src/index.ts --outfile ./dist/nz-address-search.bundle.js --target browser --format esm --minify",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@cosmkiwi/nz-address": "workspace:*"
   },

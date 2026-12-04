@@ -1,6 +1,14 @@
-import { BinaryIndexReader } from "./reader.js";
+import { parseAddressQuery } from "./query.js";
 import { fetchByteRange } from "./range.js";
-import type { CorridorResult, AddressLeaf, NZAddressOptions } from "./types.js";
+import { BinaryIndexReader } from "./reader.js";
+import type {
+  AddressLeaf,
+  CorridorResult,
+  LoadNumbersResult,
+  NZAddressOptions,
+  SearchCorridorsOptions,
+  SmartSearchResult,
+} from "./types.js";
 
 const DEFAULT_CDN = "https://data.cosmkiwi.nz/nz-address/v1";
 
@@ -9,6 +17,7 @@ export class NZAddressSearch {
   private reader: BinaryIndexReader | null = null;
   private preloadedNumbers: ArrayBuffer | null = null;
   private initPromise: Promise<void> | null = null;
+  private leafCache = new Map<number, AddressLeaf[]>();
 
   constructor(options: NZAddressOptions = {}) {
     this.cdnUrl = (options.cdnUrl || DEFAULT_CDN).replace(/\/$/, "");
@@ -25,6 +34,10 @@ export class NZAddressSearch {
     }
   }
 
+  get isReady(): boolean {
+    return this.reader !== null;
+  }
+
   async init(): Promise<void> {
     if (this.reader) return;
     if (this.initPromise) return this.initPromise;
@@ -32,11 +45,26 @@ export class NZAddressSearch {
     this.initPromise = (async () => {
       const [roadNames, corridors, suburbs, strings, manifest] =
         await Promise.all([
-          fetch(`${this.cdnUrl}/road_names.bin`).then((r) => r.arrayBuffer()),
-          fetch(`${this.cdnUrl}/corridors.bin`).then((r) => r.arrayBuffer()),
-          fetch(`${this.cdnUrl}/suburbs.bin`).then((r) => r.arrayBuffer()),
-          fetch(`${this.cdnUrl}/strings.bin`).then((r) => r.arrayBuffer()),
-          fetch(`${this.cdnUrl}/manifest.json`).then((r) => r.json()),
+          fetch(`${this.cdnUrl}/road_names.bin`).then((r) => {
+            if (!r.ok) throw new Error(`Failed to fetch road_names.bin: ${r.status}`);
+            return r.arrayBuffer();
+          }),
+          fetch(`${this.cdnUrl}/corridors.bin`).then((r) => {
+            if (!r.ok) throw new Error(`Failed to fetch corridors.bin: ${r.status}`);
+            return r.arrayBuffer();
+          }),
+          fetch(`${this.cdnUrl}/suburbs.bin`).then((r) => {
+            if (!r.ok) throw new Error(`Failed to fetch suburbs.bin: ${r.status}`);
+            return r.arrayBuffer();
+          }),
+          fetch(`${this.cdnUrl}/strings.bin`).then((r) => {
+            if (!r.ok) throw new Error(`Failed to fetch strings.bin: ${r.status}`);
+            return r.arrayBuffer();
+          }),
+          fetch(`${this.cdnUrl}/manifest.json`).then((r) => {
+            if (!r.ok) throw new Error(`Failed to fetch manifest.json: ${r.status}`);
+            return r.json();
+          }),
         ]);
 
       this.reader = new BinaryIndexReader(
@@ -57,35 +85,93 @@ export class NZAddressSearch {
    */
   async findCorridors(
     query: string,
-    maxResults = 8,
+    maxResultsOrOptions: number | SearchCorridorsOptions = 8,
   ): Promise<CorridorResult[]> {
     await this.init();
-    return this.reader!.searchRoads(query, maxResults);
+    return this.reader!.searchRoads(query, maxResultsOrOptions);
+  }
+
+  /**
+   * Smart single-input Stage 1 search: parses optional leading street/unit number,
+   * prunes impossible corridors via maxNum, and matches street name + type/suburb/city.
+   */
+  async search(query: string, maxResults = 8): Promise<SmartSearchResult> {
+    await this.init();
+    const t0 = performance.now();
+    const parsed = parseAddressQuery(query);
+    const corridors =
+      parsed.roadQuery.length >= 2
+        ? this.reader!.searchRoads(parsed.roadQuery, {
+            maxResults,
+            minMaxNum: parsed.numberPart?.num,
+          })
+        : [];
+    const durationMs = performance.now() - t0;
+    return { parsed, corridors, durationMs };
   }
 
   /**
    * Stage 2: Slices numbers for a selected corridor via an HTTP Range Request (206 Partial Content).
-   * Payload: ~400 B - 2 KB
+   * Payload: ~400 B - 2 KB. Results are cached per corridor ID.
    */
   async loadNumbers(corridor: CorridorResult): Promise<AddressLeaf[]> {
+    const res = await this.loadNumbersWithStats(corridor);
+    return res.leaves;
+  }
+
+  /**
+   * Stage 2 with byte-size and timing telemetry (useful for benchmarking & UI status).
+   */
+  async loadNumbersWithStats(
+    corridor: CorridorResult,
+  ): Promise<LoadNumbersResult> {
+    const t0 = performance.now();
     const ENTRY_SIZE = 8;
     const startByte = corridor.leafOffset;
     const byteLength = corridor.leafCount * ENTRY_SIZE;
 
+    const cached = this.leafCache.get(corridor.id);
+    if (cached) {
+      return {
+        leaves: cached,
+        byteLength: 0,
+        fromCache: true,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    if (byteLength === 0) {
+      this.leafCache.set(corridor.id, []);
+      return {
+        leaves: [],
+        byteLength: 0,
+        fromCache: false,
+        durationMs: performance.now() - t0,
+      };
+    }
+
+    let leaves: AddressLeaf[];
     if (this.preloadedNumbers) {
       const slice = this.preloadedNumbers.slice(
         startByte,
         startByte + byteLength,
       );
-      return BinaryIndexReader.unpackLeaves(slice, corridor);
+      leaves = BinaryIndexReader.unpackLeaves(slice, corridor);
+    } else {
+      const arrayBuffer = await fetchByteRange({
+        url: `${this.cdnUrl}/numbers.bin`,
+        startByte,
+        byteLength,
+      });
+      leaves = BinaryIndexReader.unpackLeaves(arrayBuffer, corridor);
     }
 
-    const arrayBuffer = await fetchByteRange({
-      url: `${this.cdnUrl}/numbers.bin`,
-      startByte,
+    this.leafCache.set(corridor.id, leaves);
+    return {
+      leaves,
       byteLength,
-    });
-
-    return BinaryIndexReader.unpackLeaves(arrayBuffer, corridor);
+      fromCache: false,
+      durationMs: performance.now() - t0,
+    };
   }
 }
