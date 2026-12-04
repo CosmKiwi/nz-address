@@ -9,7 +9,8 @@
     "build": "bun --filter '*' run build",
     "test": "bun --filter '*' run test",
     "typecheck": "bun --filter '*' run typecheck",
-    "pack:addresses": "bun run --filter @cosmkiwi/nz-address-pack pack"
+    "pack:addresses": "bun run --filter @cosmkiwi/nz-address-pack pack",
+    "validate:index": "bun run scripts/validate_index.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

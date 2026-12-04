@@ -1,18 +1,35 @@
 {
   "name": "@cosmkiwi/nz-address-pack",
   "version": "0.1.0",
-  "dependencies": {
-    "commander": "^12.1.0",
-    "nodejs-polars": "^0.26.1"
-  },
+  "description": "ETL and binary serialization CLI for LINZ NZ address data",
+  "type": "module",
   "bin": {
     "nz-address-pack": "./dist/cli.js"
   },
-  "description": "ETL and binary serialization pipeline for LINZ NZ address data",
-  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc",
     "pack": "bun run src/cli.ts"
   },
-  "type": "module"
+  "keywords": [
+    "new-zealand",
+    "nz",
+    "address",
+    "linz",
+    "etl",
+    "binary-index"
+  ],
+  "homepage": "https://cosm.kiwi/nz-address/",
+  "dependencies": {
+    "commander": "^12.1.0",
+    "nodejs-polars": "^0.26.1"
+  },
+  "license": "MIT"
 }

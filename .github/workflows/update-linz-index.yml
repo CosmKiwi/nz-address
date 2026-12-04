@@ -1,0 +1,85 @@
+name: Monthly LINZ Address Index Update
+
+on:
+  schedule:
+    # 1st of every month at 02:00 UTC
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-validate-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build core & web-component bundle
+        run: |
+          bun run --filter @cosmkiwi/nz-address build
+          bun run --filter @cosmkiwi/nz-address-elements build
+
+      - name: Fetch latest LINZ NZ Addresses CSV
+        env:
+          LINZ_API_KEY: ${{ secrets.LINZ_API_KEY }}
+        run: |
+          mkdir -p data
+          bun run packages/packer/src/fetch.ts ./data/nz-addresses.csv
+
+      - name: Pack binary search index
+        id: pack
+        run: |
+          DATA_VERSION="$(date -u +%Y-%m)-LINZ"
+          echo "data_version=${DATA_VERSION}" >> "$GITHUB_OUTPUT"
+          bun run packages/packer/src/cli.ts \
+            --input ./data/nz-addresses.csv \
+            --out ./search_index \
+            --data-version "${DATA_VERSION}"
+
+      - name: Run automated index validation gate
+        run: bun run scripts/validate_index.ts ./search_index
+
+      - name: Upload verified artifacts to Cloudflare R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          for f in road_names.bin corridors.bin suburbs.bin strings.bin numbers.bin manifest.json LINZ_ATTRIBUTION.txt; do
+            bunx wrangler r2 object put "nz-address/v1/${f}" --file "./search_index/${f}" --remote
+          done
+          bunx wrangler r2 object put "nz-address/v1/nz-address-search.bundle.js" \
+            --file "./packages/web-component/dist/nz-address-search.bundle.js" --remote
+
+      - name: Publish GitHub Data Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="data-${{ steps.pack.outputs.data_version }}"
+          gh release create "${TAG}" \
+            ./search_index/road_names.bin \
+            ./search_index/corridors.bin \
+            ./search_index/suburbs.bin \
+            ./search_index/strings.bin \
+            ./search_index/numbers.bin \
+            ./search_index/manifest.json \
+            ./search_index/LINZ_ATTRIBUTION.txt \
+            --title "NZ Address Binary Index (${{ steps.pack.outputs.data_version }})" \
+            --notes "Automated monthly LINZ NZ Addresses (layer-123113) binary index build. Validated before upload." \
+            || gh release upload "${TAG}" --clobber \
+              ./search_index/road_names.bin \
+              ./search_index/corridors.bin \
+              ./search_index/suburbs.bin \
+              ./search_index/strings.bin \
+              ./search_index/numbers.bin \
+              ./search_index/manifest.json \
+              ./search_index/LINZ_ATTRIBUTION.txt

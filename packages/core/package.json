@@ -1,7 +1,7 @@
 {
   "name": "@cosmkiwi/nz-address",
   "version": "0.1.0",
-  "description": "Sub-millisecond, zero-API-key New Zealand address lookup engine using static binary range requests",
+  "description": "Sub-millisecond, zero-API-key New Zealand address lookup, geocoding, and reverse geocoding engine using static binary range requests",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -11,9 +11,28 @@
       "import": "./dist/index.js"
     }
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit"
   },
+  "keywords": [
+    "new-zealand",
+    "nz",
+    "address",
+    "autocomplete",
+    "geocoding",
+    "reverse-geocoding",
+    "linz",
+    "range-requests"
+  ],
+  "homepage": "https://cosm.kiwi/nz-address/",
   "license": "MIT"
 }

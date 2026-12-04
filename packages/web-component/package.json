@@ -1,7 +1,7 @@
 {
   "name": "@cosmkiwi/nz-address-elements",
   "version": "0.1.0",
-  "description": "Standard Web Component address autocomplete for React, Vue, and vanilla HTML",
+  "description": "Zero-dependency Web Component (<nz-address-search>) for React, Vue, Astro, and vanilla HTML",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -12,10 +12,28 @@
     },
     "./bundle": "./dist/nz-address-search.bundle.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc && bun build ./src/index.ts --outfile ./dist/nz-address-search.bundle.js --target browser --format esm --minify",
     "typecheck": "tsc --noEmit"
   },
+  "keywords": [
+    "new-zealand",
+    "nz",
+    "address",
+    "autocomplete",
+    "web-component",
+    "custom-element",
+    "linz"
+  ],
+  "homepage": "https://cosm.kiwi/nz-address/",
   "dependencies": {
     "@cosmkiwi/nz-address": "workspace:*"
   },

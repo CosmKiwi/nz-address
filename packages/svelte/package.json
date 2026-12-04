@@ -1,16 +1,39 @@
 {
   "name": "@cosmkiwi/nz-address-svelte",
   "version": "0.1.0",
-  "description": "Svelte 5 reference autocomplete component for @cosmkiwi/nz-address",
+  "description": "Svelte 5 Single Smart Input autocomplete component for @cosmkiwi/nz-address",
   "type": "module",
-  "svelte": "./src/index.ts",
+  "svelte": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "svelte": "./src/index.ts",
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "svelte": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "bun run scripts/build.ts"
+  },
+  "keywords": [
+    "new-zealand",
+    "nz",
+    "address",
+    "autocomplete",
+    "geocoding",
+    "linz",
+    "svelte",
+    "svelte-5"
+  ],
+  "homepage": "https://cosm.kiwi/nz-address/",
   "peerDependencies": {
     "svelte": "^5.0.0"
   },

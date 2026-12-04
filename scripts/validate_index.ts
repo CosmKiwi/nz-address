@@ -1,0 +1,189 @@
+/**
+ * Automated validation gate for generated NZ Address binary artifacts.
+ * Run before uploading to Cloudflare R2 or tagging a data release.
+ * Exits non-zero on any integrity, schema, sort-order, or landmark regression.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import {
+  NZAddressSearch,
+  foldText,
+  haversineMeters,
+  matchLeaves,
+  resolveAddress,
+} from "../packages/core/dist/index.js";
+
+const dir = path.resolve(process.argv[2] || "./search_index");
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) {
+    console.error(`❌ VALIDATION FAILED: ${message}`);
+    process.exit(1);
+  }
+}
+
+function toArrayBuffer(buf: Buffer): ArrayBuffer {
+  return buf.buffer.slice(
+    buf.byteOffset,
+    buf.byteOffset + buf.byteLength,
+  ) as ArrayBuffer;
+}
+
+console.log(`🔍 Validating NZ Address index in: ${dir}`);
+
+// 1. Required files present & non-empty
+const requiredFiles = [
+  "road_names.bin",
+  "corridors.bin",
+  "suburbs.bin",
+  "strings.bin",
+  "numbers.bin",
+  "manifest.json",
+  "LINZ_ATTRIBUTION.txt",
+];
+
+for (const file of requiredFiles) {
+  const fp = path.join(dir, file);
+  assert(fs.existsSync(fp), `Missing required artifact: ${file}`);
+  const stat = fs.statSync(fp);
+  assert(stat.size > 0, `Artifact is empty (0 bytes): ${file}`);
+}
+
+const roadNamesRaw = fs.readFileSync(path.join(dir, "road_names.bin"));
+const corridorsRaw = fs.readFileSync(path.join(dir, "corridors.bin"));
+const suburbsRaw = fs.readFileSync(path.join(dir, "suburbs.bin"));
+const stringsRaw = fs.readFileSync(path.join(dir, "strings.bin"));
+const numbersRaw = fs.readFileSync(path.join(dir, "numbers.bin"));
+const manifest = JSON.parse(
+  fs.readFileSync(path.join(dir, "manifest.json"), "utf8"),
+);
+
+// 2. Sanity bounds on LINZ counts (guards against truncated WFS downloads or schema drift)
+assert(
+  manifest.addresses_count >= 2_000_000 && manifest.addresses_count <= 4_000_000,
+  `Unexpected addresses_count: ${manifest.addresses_count} (expected 2M..4M)`,
+);
+assert(
+  manifest.road_names_count >= 25_000 && manifest.road_names_count <= 100_000,
+  `Unexpected road_names_count: ${manifest.road_names_count}`,
+);
+assert(
+  manifest.corridors_count >= 60_000 && manifest.corridors_count <= 200_000,
+  `Unexpected corridors_count: ${manifest.corridors_count}`,
+);
+assert(
+  manifest.suburbs_count >= 2_500 && manifest.suburbs_count <= 15_000,
+  `Unexpected suburbs_count: ${manifest.suburbs_count}`,
+);
+
+// 3. Exact binary size parity with manifest counts
+assert(
+  roadNamesRaw.byteLength === manifest.road_names_count * 10,
+  `road_names.bin byteLength (${roadNamesRaw.byteLength}) != road_names_count * 10`,
+);
+assert(
+  corridorsRaw.byteLength === manifest.corridors_count * 16,
+  `corridors.bin byteLength (${corridorsRaw.byteLength}) != corridors_count * 16`,
+);
+assert(
+  suburbsRaw.byteLength === manifest.suburbs_count * 16,
+  `suburbs.bin byteLength (${suburbsRaw.byteLength}) != suburbs_count * 16`,
+);
+assert(
+  numbersRaw.byteLength === manifest.addresses_count * 8,
+  `numbers.bin byteLength (${numbersRaw.byteLength}) != addresses_count * 8`,
+);
+
+// 4. Verify strict ascending folded-key sort order in road_names.bin (required for O(log N) binary search)
+const decoder = new TextDecoder("utf-8");
+const roadView = new DataView(
+  roadNamesRaw.buffer,
+  roadNamesRaw.byteOffset,
+  roadNamesRaw.byteLength,
+);
+let prevKey = "";
+for (let i = 0; i < manifest.road_names_count; i++) {
+  const off = i * 10;
+  const nameOff = roadView.getUint32(off, true);
+  const nameLen = roadView.getUint8(off + 4);
+  const name = decoder.decode(stringsRaw.subarray(nameOff, nameOff + nameLen));
+  const key = foldText(name);
+  if (i > 0) {
+    assert(
+      prevKey < key,
+      `road_names.bin sort order violation at index ${i}: "${prevKey}" >= "${key}"`,
+    );
+  }
+  prevKey = key;
+}
+console.log(
+  `✅ Structural integrity & sort order verified (${manifest.addresses_count.toLocaleString()} addresses, ${manifest.road_names_count.toLocaleString()} roads).`,
+);
+
+// 5. Public NZ landmark & feature regression checks
+const search = new NZAddressSearch({
+  buffers: {
+    roadNames: toArrayBuffer(roadNamesRaw),
+    corridors: toArrayBuffer(corridorsRaw),
+    suburbs: toArrayBuffer(suburbsRaw),
+    strings: toArrayBuffer(stringsRaw),
+    numbers: toArrayBuffer(numbersRaw),
+    manifest,
+  },
+});
+
+// 5a. Forward geocode: Te Papa (55 Cable Street, Te Aro, Wellington)
+const tePapa = await search.search("55 Cable St Wellington", 5);
+assert(tePapa.corridors.length > 0, "Te Papa corridor not found");
+const tePapaLeaves = await search.loadNumbers(tePapa.corridors[0]);
+const tePapaMatch = matchLeaves(tePapaLeaves, tePapa.parsed.numberPart!);
+assert(tePapaMatch.exact !== null, "Exact leaf 55 Cable Street not found");
+const tePapaAddr = resolveAddress(tePapa.corridors[0], tePapaMatch.exact);
+const tePapaDist = haversineMeters(
+  tePapaAddr.lat,
+  tePapaAddr.lon,
+  -41.290659,
+  174.78167,
+);
+assert(
+  tePapaDist < 50,
+  `Te Papa coordinates drifted by ${tePapaDist.toFixed(1)}m (${tePapaAddr.lat}, ${tePapaAddr.lon})`,
+);
+
+// 5b. Reverse geocode: Te Papa coordinates -> 55 Cable Street
+const rev = await search.reverseGeocode(-41.290659, 174.78167, {
+  maxResults: 3,
+});
+assert(
+  rev.matches.length > 0 &&
+    rev.matches[0].address.streetAddress === "55 Cable Street" &&
+    rev.matches[0].distanceMeters < 50,
+  `Reverse geocode mismatch: got ${rev.matches[0]?.address.fullAddress} (${rev.matches[0]?.distanceMeters}m)`,
+);
+
+// 5c. Macron parity
+const m1 = await search.findCorridors("mangere", 5);
+const m2 = await search.findCorridors("māngere", 5);
+assert(
+  m1.length > 0 && m1.length === m2.length && m1[0].id === m2[0].id,
+  "Macron search parity failed for mangere / māngere",
+);
+
+// 5d. Dual city aliases (Pōneke & Te Whanganui-a-Tara) + State Highway + Typo fallback
+const poneke = await search.search("55 Cable St Pōneke", 3);
+assert(
+  poneke.corridors.some((c) => c.roadName === "Cable" && c.cityOrTa === "Wellington"),
+  "Pōneke alias failed",
+);
+const sh10 = await search.findCorridors("sh10 kerikeri", 3);
+assert(
+  sh10.some((c) => c.roadType === "State Highway" && c.roadName === "10"),
+  "State Highway alias (sh10 kerikeri) failed",
+);
+const typo = await search.search("55 Cabble St Wellington", 3);
+assert(
+  typo.corridors.some((c) => c.roadName === "Cable"),
+  "Fuzzy/typo fallback failed for '55 Cabble St Wellington'",
+);
+
+console.log("✅ All public landmark, reverse-geocode, macron, alias, and typo checks passed.");
