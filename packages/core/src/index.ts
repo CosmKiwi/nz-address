@@ -7,18 +7,27 @@ export {
   formatCorridorLocality,
   formatCorridorStreet,
   haversineMeters,
+  isValidWgs84,
+  isWithinNzBbox,
   matchLeaves,
   normalizeRoadQuery,
   parseAddressQuery,
   resolveAddress,
 } from "./query.js";
-export { BinaryIndexReader } from "./reader.js";
+export {
+  BinaryIndexReader,
+  validateBinaryBuffers,
+  validateManifest,
+} from "./reader.js";
+export { fetchByteRange } from "./range.js";
 export type {
   AddressLeaf,
   CorridorResult,
   LeafMatchResult,
   LoadNumbersResult,
+  MatchType,
   NZAddressOptions,
+  NumberMatchType,
   ParsedAddressNumber,
   ParsedAddressQuery,
   ResolvedAddress,

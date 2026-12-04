@@ -1,6 +1,10 @@
 # @cosmkiwi/nz-address
 
-Sub-millisecond, zero-API-key New Zealand address autocomplete, geocoding, and reverse geocoding backed by **2.43M LINZ addresses**, static binary indexes (~1.9 MB street index + 18.5 MB `numbers.bin`), and HTTP `206 Partial Content` byte-range requests.
+**Zero-API-key New Zealand address infrastructure** — low-latency street search, geocoding, reverse geocoding, and MCP spatial lookup backed by **2.43M LINZ addresses**, static binary indexes (~1.9 MB street index + 18.5 MB `numbers.bin`), and HTTP `206 Partial Content` byte-range requests.
+
+* **Stage 1 (Corridor Search):** `< 0.5 ms` in-memory `O(log N)` binary search over all NZ streets.
+* **Stage 2 (Address & Coordinate Resolution):** Single HTTP `206` Range request (~240 B – 2 KB) for exact street numbers and WGS84 coordinates.
+* **Atomic Monthly Releases:** Binary artifacts are published under immutable versioned prefixes (`max-age=31536000, immutable`) referenced by a short-cached `manifest.json` (`max-age=300`) so clients never mix mismatched indexes and byte offsets.
 
 Live demo & reference: **https://cosm.kiwi/nz-address/**
 
@@ -80,9 +84,9 @@ curl "https://cosm.kiwi/nz-address/api/reverse?lat=-41.290659&lon=174.78167"
 **MCP Endpoint (JSON-RPC 2.0 over HTTP):** `POST https://cosm.kiwi/nz-address/mcp`
 
 Exposes three tools backed directly by R2 byte-range reads:
-* `nz_address_search` — Search NZ street corridors and addresses (supports macrons, SH1/Mt/St/dual-city aliases, and typo fallback).
-* `nz_address_geocode` — Resolve a NZ street address to exact LINZ WGS84 coordinates.
-* `nz_address_reverse_geocode` — Find the nearest LINZ street address(es) for any `(lat, lon)` with distance in metres.
+* `nz_address_search` — Search NZ street corridors and addresses (supports macrons, SH1/Mt/St/dual-city aliases, and typo fallback). Returns `exactMatch`, `roadMatchType`, and `numberMatchType`.
+* `nz_address_geocode` — Resolve a NZ street address to LINZ WGS84 coordinates. Check `exactMatch: true` before auto-accepting; `prefix`, `nearest`, and `fuzzy` matches always return `exactMatch: false` and should be treated as suggestions.
+* `nz_address_reverse_geocode` — Find the nearest LINZ street address(es) for any valid WGS84 `(lat, lon)` with straight-line distance in metres (short-circuits outside NZ coverage with 0 R2 reads).
 
 ```json
 {
@@ -109,9 +113,11 @@ const nz = new NZAddressSearch({
 
 ---
 
-## Limitations & Trade-offs
+## Limitations & Semantics
 
 * **No NZ Postcodes:** LINZ `layer-123113` does not include postcodes (NZ Post licenses the PAF commercially). If your checkout flow requires verified NZ Postcodes or PO Boxes, a commercial provider is still needed.
+* **Match Confidence (`exactMatch`, `roadMatchType`, `numberMatchType`):** Edge REST and MCP geocode responses separate Stage 1 road matching (`exact | normalized | fuzzy | none`) from Stage 2 house/unit matching (`exact | prefix | nearest | none`) and provide an authoritative `exactMatch` boolean (`true` only when the road is exact/normalized **and** the requested house/unit number matched verbatim). Prefix substitutions, nearest-number fallbacks, and fuzzy road guesses always return `exactMatch: false`.
+* **Reverse Geocoding Semantics:** `reverseGeocode(lat, lon)` returns the nearest LINZ address points ranked by straight-line Haversine distance in metres — not parcel polygon containment. Note also that Stage 1 ranks corridors by centroid proximity, so on very long rural roads or State Highways, increasing `probeCorridors` or checking `distanceMeters` and candidate alternatives is recommended.
 
 ---
 

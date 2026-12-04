@@ -7,8 +7,96 @@ import {
 import type {
   AddressLeaf,
   CorridorResult,
+  MatchType,
   SearchCorridorsOptions,
 } from "./types.js";
+
+const SUPPORTED_MANIFEST_VERSIONS = new Set(["3.0", "3.1"]);
+
+/**
+ * Validates manifest schema version, required counts, entry sizes, and optional artifact_prefix.
+ */
+export function validateManifest(manifest: any): void {
+  if (!manifest || typeof manifest !== "object") {
+    throw new Error("Invalid NZ address manifest: expected JSON object");
+  }
+  if (!SUPPORTED_MANIFEST_VERSIONS.has(String(manifest.version))) {
+    throw new Error(
+      `Unsupported NZ address manifest version "${String(manifest.version)}"`,
+    );
+  }
+  const requiredPositiveInts = [
+    "road_names_count",
+    "corridors_count",
+    "suburbs_count",
+    "addresses_count",
+  ];
+  for (const field of requiredPositiveInts) {
+    const val = manifest[field];
+    if (typeof val !== "number" || !Number.isInteger(val) || val <= 0) {
+      throw new Error(`Invalid manifest field "${field}": ${String(val)}`);
+    }
+  }
+  if (
+    manifest.road_name_entry_bytes !== 10 ||
+    manifest.corridor_entry_bytes !== 16 ||
+    manifest.number_entry_bytes !== 8
+  ) {
+    throw new Error(
+      `Unexpected manifest entry sizes: road=${manifest.road_name_entry_bytes}, corridor=${manifest.corridor_entry_bytes}, number=${manifest.number_entry_bytes}`,
+    );
+  }
+  if (manifest.artifact_prefix !== undefined) {
+    if (
+      typeof manifest.artifact_prefix !== "string" ||
+      !/^[a-zA-Z0-9._-]+$/.test(manifest.artifact_prefix.trim())
+    ) {
+      throw new Error(
+        `Invalid manifest artifact_prefix: "${String(manifest.artifact_prefix)}"`,
+      );
+    }
+  }
+}
+
+/**
+ * Validates that fetched binary buffers match manifest counts and expected entry sizes.
+ */
+export function validateBinaryBuffers(
+  manifest: any,
+  buffers: {
+    roadNames: ArrayBuffer;
+    corridors: ArrayBuffer;
+    suburbs: ArrayBuffer;
+    strings: ArrayBuffer;
+  },
+): void {
+  validateManifest(manifest);
+  if (buffers.roadNames.byteLength !== manifest.road_names_count * 10) {
+    throw new Error(
+      `road_names.bin size mismatch: got ${buffers.roadNames.byteLength} bytes, expected ${manifest.road_names_count * 10}`,
+    );
+  }
+  if (buffers.corridors.byteLength !== manifest.corridors_count * 16) {
+    throw new Error(
+      `corridors.bin size mismatch: got ${buffers.corridors.byteLength} bytes, expected ${manifest.corridors_count * 16}`,
+    );
+  }
+  if (buffers.suburbs.byteLength !== manifest.suburbs_count * 16) {
+    throw new Error(
+      `suburbs.bin size mismatch: got ${buffers.suburbs.byteLength} bytes, expected ${manifest.suburbs_count * 16}`,
+    );
+  }
+  if (buffers.strings.byteLength === 0) {
+    throw new Error("strings.bin is empty");
+  }
+  if (manifest.files?.["strings.bin"]?.bytes !== undefined) {
+    if (buffers.strings.byteLength !== manifest.files["strings.bin"].bytes) {
+      throw new Error(
+        `strings.bin size mismatch: got ${buffers.strings.byteLength} bytes, expected ${manifest.files["strings.bin"].bytes}`,
+      );
+    }
+  }
+}
 
 export class BinaryIndexReader {
   private roadNamesBuf: DataView;
@@ -27,6 +115,7 @@ export class BinaryIndexReader {
     strings: ArrayBuffer,
     manifest: any,
   ) {
+    validateBinaryBuffers(manifest, { roadNames, corridors, suburbs, strings });
     this.roadNamesBuf = new DataView(roadNames);
     this.corridorsBuf = new DataView(corridors);
     this.suburbsBuf = new DataView(suburbs);
@@ -277,6 +366,13 @@ export class BinaryIndexReader {
     query: string,
     maxResultsOrOptions: number | SearchCorridorsOptions = 10,
   ): CorridorResult[] {
+    return this.searchRoadsWithMeta(query, maxResultsOrOptions).corridors;
+  }
+
+  searchRoadsWithMeta(
+    query: string,
+    maxResultsOrOptions: number | SearchCorridorsOptions = 10,
+  ): { corridors: CorridorResult[]; matchType: MatchType } {
     const maxResults =
       typeof maxResultsOrOptions === "number"
         ? maxResultsOrOptions
@@ -290,9 +386,11 @@ export class BinaryIndexReader {
         ? true
         : (maxResultsOrOptions.fuzzyFallback ?? true);
 
+    const rawFolded = foldText(query.replace(/,/g, " ").replace(/\s+/g, " "));
     const cleaned = normalizeRoadQuery(query);
-    if (cleaned.length < 2) return [];
+    if (cleaned.length < 2) return { corridors: [], matchType: "none" };
 
+    const wasNormalized = cleaned !== rawFolded;
     const tokens = cleaned.split(" ").filter(Boolean);
     const isStateHighwayQuery =
       tokens.includes("state") && tokens.includes("highway");
@@ -326,11 +424,19 @@ export class BinaryIndexReader {
 
     // Fallback to typo & mid-string search if prefix search found nothing
     if (results.length === 0 && fuzzyFallback) {
-      return this.fuzzySearchRoads(tokens, maxResults, minMaxNum);
+      const fuzzy = this.fuzzySearchRoads(tokens, maxResults, minMaxNum);
+      return {
+        corridors: fuzzy,
+        matchType: fuzzy.length > 0 ? "fuzzy" : "none",
+      };
+    }
+
+    if (results.length === 0) {
+      return { corridors: [], matchType: "none" };
     }
 
     const firstToken = tokens[0];
-    return results
+    const sorted = results
       .sort((a, b) => {
         const aExact = foldText(a.roadName) === firstToken ? 1 : 0;
         const bExact = foldText(b.roadName) === firstToken ? 1 : 0;
@@ -338,6 +444,11 @@ export class BinaryIndexReader {
         return b.leafCount - a.leafCount;
       })
       .slice(0, maxResults);
+
+    return {
+      corridors: sorted,
+      matchType: wasNormalized ? "normalized" : "exact",
+    };
   }
 
   /**

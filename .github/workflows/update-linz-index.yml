@@ -6,6 +6,11 @@ on:
     - cron: "0 2 1 * *"
   workflow_dispatch:
 
+# Serialize publications so overlapping cron / manual runs never race on manifest.json
+concurrency:
+  group: linz-index-publish
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -39,32 +44,56 @@ jobs:
       - name: Pack binary search index
         id: pack
         run: |
+          set -euo pipefail
           DATA_VERSION="$(date -u +%Y-%m)-LINZ"
+          ARTIFACT_PREFIX="${DATA_VERSION}-${GITHUB_RUN_NUMBER}"
           echo "data_version=${DATA_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "artifact_prefix=${ARTIFACT_PREFIX}" >> "$GITHUB_OUTPUT"
           bun run packages/packer/src/cli.ts \
             --input ./data/nz-addresses.csv \
             --out ./search_index \
-            --data-version "${DATA_VERSION}"
+            --data-version "${DATA_VERSION}" \
+            --artifact-prefix "${ARTIFACT_PREFIX}"
 
       - name: Run automated index validation gate
         run: bun run scripts/validate_index.ts ./search_index
 
-      - name: Upload verified artifacts to Cloudflare R2
+      - name: Upload verified artifacts atomically to Cloudflare R2
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          for f in road_names.bin corridors.bin suburbs.bin strings.bin numbers.bin manifest.json LINZ_ATTRIBUTION.txt; do
-            bunx wrangler r2 object put "nz-address/v1/${f}" --file "./search_index/${f}" --remote
+          set -euo pipefail
+          ARTIFACT_PREFIX="${{ steps.pack.outputs.artifact_prefix }}"
+
+          # 1. Upload immutable binary artifacts under genuinely unique run-scoped prefix
+          for f in road_names.bin corridors.bin suburbs.bin strings.bin numbers.bin LINZ_ATTRIBUTION.txt; do
+            bunx wrangler r2 object put "nz-address/v1/${ARTIFACT_PREFIX}/${f}" --file "./search_index/${f}" --remote
           done
           bunx wrangler r2 object put "nz-address/v1/nz-address-search.bundle.js" \
             --file "./packages/web-component/dist/nz-address-search.bundle.js" --remote
+
+          # 2. Pre-publication verification: confirm all uploaded immutable objects exist in R2
+          for f in road_names.bin corridors.bin suburbs.bin strings.bin numbers.bin LINZ_ATTRIBUTION.txt; do
+            curl -sfI "https://cosm.kiwi/nz-address/data/${ARTIFACT_PREFIX}/${f}" > /dev/null
+          done
+
+          # 3. Anti-rollback check: refuse to overwrite a newer live manifest from an older queued run
+          NEW_CREATED_AT="$(bun -e 'console.log(JSON.parse(await Bun.file("./search_index/manifest.json").text()).created_at)')"
+          LIVE_CREATED_AT="$(curl -sf https://cosm.kiwi/nz-address/data/manifest.json | bun -e 'const t = await Bun.stdin.text(); try { console.log(JSON.parse(t).created_at || ""); } catch { console.log(""); }' || true)"
+          if [ -n "${LIVE_CREATED_AT}" ] && [[ "${LIVE_CREATED_AT}" > "${NEW_CREATED_AT}" ]]; then
+            echo "Refusing rollback: live manifest (${LIVE_CREATED_AT}) is newer than candidate (${NEW_CREATED_AT})."
+            exit 1
+          fi
+
+          # 4. Publish manifest.json last so clients cut over atomically to the verified immutable prefix
+          bunx wrangler r2 object put "nz-address/v1/manifest.json" --file "./search_index/manifest.json" --remote
 
       - name: Publish GitHub Data Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="data-${{ steps.pack.outputs.data_version }}"
+          TAG="data-${{ steps.pack.outputs.artifact_prefix }}"
           gh release create "${TAG}" \
             ./search_index/road_names.bin \
             ./search_index/corridors.bin \
@@ -73,13 +102,5 @@ jobs:
             ./search_index/numbers.bin \
             ./search_index/manifest.json \
             ./search_index/LINZ_ATTRIBUTION.txt \
-            --title "NZ Address Binary Index (${{ steps.pack.outputs.data_version }})" \
-            --notes "Automated monthly LINZ NZ Addresses (layer-123113) binary index build. Validated before upload." \
-            || gh release upload "${TAG}" --clobber \
-              ./search_index/road_names.bin \
-              ./search_index/corridors.bin \
-              ./search_index/suburbs.bin \
-              ./search_index/strings.bin \
-              ./search_index/numbers.bin \
-              ./search_index/manifest.json \
-              ./search_index/LINZ_ATTRIBUTION.txt
+            --title "NZ Address Binary Index (${{ steps.pack.outputs.artifact_prefix }})" \
+            --notes "Automated monthly LINZ NZ Addresses (layer-123113) binary index build. Validated before upload."

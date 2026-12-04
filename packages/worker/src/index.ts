@@ -1,3 +1,4 @@
+import { isValidWgs84 } from "@cosmkiwi/nz-address";
 import { renderDemoHtml } from "./demo-html.js";
 import type { Env } from "./env.js";
 import { handleMcpRequest } from "./mcp.js";
@@ -44,9 +45,31 @@ async function serveR2File(
   env: Env,
   r2Key: string,
   fileName: string,
+  immutable = false,
 ): Promise<Response> {
   const contentType = contentTypeFor(fileName);
-  const cacheControl = "public, max-age=86400";
+  const cacheControl = immutable
+    ? "public, max-age=31536000, immutable"
+    : fileName === "manifest.json"
+      ? "public, max-age=300"
+      : "public, max-age=86400";
+
+  // Proper HEAD handling without streaming R2 object bodies
+  if (request.method === "HEAD") {
+    const head = await env.ADDRESS_BUCKET.head(r2Key);
+    if (!head) {
+      return withCors(new Response(null, { status: 404 }));
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": contentType,
+      "Content-Length": String(head.size),
+      "Accept-Ranges": "bytes",
+      "Cache-Control": cacheControl,
+    };
+    if (head.etag) headers["ETag"] = head.etag;
+    return withCors(new Response(null, { status: 200, headers }));
+  }
+
   const rangeHeader = request.headers.get("range");
 
   if (rangeHeader) {
@@ -152,13 +175,27 @@ export default {
     }
 
     // 3. Static binary index mirror with HTTP 206 Range support
+    // Supports both flat (/data/:file) and immutable versioned (/data/:version/:file) paths.
     if (subPath.startsWith("/data/")) {
-      const fileName = subPath.slice("/data/".length);
-      if (!ALLOWED_DATA_FILES.has(fileName)) {
-        return withCors(new Response("Not found", { status: 404 }));
+      const rest = subPath.slice("/data/".length);
+      const parts = rest.split("/").filter(Boolean);
+      if (parts.length === 1 && ALLOWED_DATA_FILES.has(parts[0])) {
+        const fileName = parts[0];
+        const r2Key = prefix ? `${prefix}/${fileName}` : fileName;
+        return serveR2File(request, env, r2Key, fileName, false);
       }
-      const r2Key = prefix ? `${prefix}/${fileName}` : fileName;
-      return serveR2File(request, env, r2Key, fileName);
+      if (
+        parts.length === 2 &&
+        /^[a-zA-Z0-9._-]+$/.test(parts[0]) &&
+        ALLOWED_DATA_FILES.has(parts[1])
+      ) {
+        const [versionSegment, fileName] = parts;
+        const r2Key = prefix
+          ? `${prefix}/${versionSegment}/${fileName}`
+          : `${versionSegment}/${fileName}`;
+        return serveR2File(request, env, r2Key, fileName, true);
+      }
+      return withCors(new Response("Not found", { status: 404 }));
     }
 
     // 4. Edge REST API: GET /api/search?q=...&limit=8
@@ -191,16 +228,21 @@ export default {
 
     // 5. Edge Reverse Geocode API: GET /api/reverse?lat=...&lon=...&limit=5
     if (subPath === "/api/reverse" && request.method === "GET") {
-      const lat = Number.parseFloat(url.searchParams.get("lat") || "");
-      const lon = Number.parseFloat(url.searchParams.get("lon") || "");
+      const latRaw = url.searchParams.get("lat");
+      const lonRaw = url.searchParams.get("lon");
+      const lat = latRaw !== null && latRaw.trim() !== "" ? Number(latRaw) : NaN;
+      const lon = lonRaw !== null && lonRaw.trim() !== "" ? Number(lonRaw) : NaN;
       const limit = Math.min(
         25,
         Math.max(1, Number.parseInt(url.searchParams.get("limit") || "5", 10)),
       );
-      if (Number.isNaN(lat) || Number.isNaN(lon)) {
+      if (!isValidWgs84(lat, lon)) {
         return withCors(
           Response.json(
-            { error: "Missing or invalid numeric query parameters: lat, lon" },
+            {
+              error:
+                "Missing or invalid WGS84 numeric query parameters: lat (-90..90), lon (-180..180)",
+            },
             { status: 400 },
           ),
         );

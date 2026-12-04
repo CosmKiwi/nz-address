@@ -68,6 +68,7 @@ export interface ReverseGeocodeResult {
   lat: number;
   lon: number;
   matches: ReverseGeocodeMatch[];
+  outOfCoverage?: boolean;
   telemetry: {
     stage1Ms: number;
     stage2Ms: number;
@@ -83,9 +84,13 @@ export interface SearchCorridorsOptions {
   fuzzyFallback?: boolean;
 }
 
+export type MatchType = "exact" | "normalized" | "fuzzy" | "none";
+export type NumberMatchType = "exact" | "prefix" | "nearest" | "none";
+
 export interface SmartSearchResult {
   parsed: ParsedAddressQuery;
   corridors: CorridorResult[];
+  matchType: MatchType;
   durationMs: number;
 }
 

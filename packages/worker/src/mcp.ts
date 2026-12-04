@@ -1,3 +1,4 @@
+import { isValidWgs84 } from "@cosmkiwi/nz-address";
 import type { R2Bucket } from "./env.js";
 import { edgeReverseGeocode, edgeSearch } from "./r2-engine.js";
 
@@ -37,7 +38,7 @@ const MCP_TOOLS = [
   {
     name: "nz_address_geocode",
     description:
-      "Geocode a New Zealand street address to exact LINZ WGS84 latitude/longitude coordinates.",
+      "Geocode a New Zealand street address to LINZ WGS84 coordinates. Check exactMatch (true only when both road and requested house/unit number matched verbatim) before auto-accepting; prefix, nearest, and fuzzy matches are suggestions.",
     inputSchema: {
       type: "object",
       properties: {
@@ -157,6 +158,9 @@ export async function handleMcpRequest(
       const best = res.addresses[0] ?? null;
       const payload = {
         found: best !== null,
+        exactMatch: res.exactMatch,
+        roadMatchType: res.roadMatchType,
+        numberMatchType: res.numberMatchType,
         match: best,
         alternatives: res.addresses.slice(1),
         isNearestFallback: res.isNearestFallback,
@@ -172,15 +176,19 @@ export async function handleMcpRequest(
     }
 
     if (toolName === "nz_address_reverse_geocode") {
-      const lat = Number(args.lat);
-      const lon = Number(args.lon);
-      const limit = Math.min(25, Math.max(1, Number(args.limit) || 5));
-      if (Number.isNaN(lat) || Number.isNaN(lon)) {
+      if (!isValidWgs84(args.lat, args.lon)) {
         return Response.json(
-          jsonRpcError(id, -32602, "Missing or invalid numeric arguments: lat, lon"),
+          jsonRpcError(
+            id,
+            -32602,
+            "Invalid or missing WGS84 numeric arguments: lat (-90..90), lon (-180..180)",
+          ),
           { status: 400 },
         );
       }
+      const lat = args.lat as number;
+      const lon = args.lon as number;
+      const limit = Math.min(25, Math.max(1, Number(args.limit) || 5));
 
       const res = await edgeReverseGeocode(bucket, prefix, lat, lon, limit);
       return Response.json(

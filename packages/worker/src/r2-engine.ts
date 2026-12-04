@@ -1,30 +1,44 @@
 import {
   BinaryIndexReader,
   haversineMeters,
+  isValidWgs84,
+  isWithinNzBbox,
   matchLeaves,
   parseAddressQuery,
   resolveAddress,
+  validateManifest,
   type AddressLeaf,
   type CorridorResult,
+  type MatchType,
+  type NumberMatchType,
   type ParsedAddressQuery,
   type ResolvedAddress,
   type ReverseGeocodeMatch,
 } from "@cosmkiwi/nz-address";
 import type { R2Bucket } from "./env.js";
 
-interface IsolateIndexState {
+export const DEFAULT_MANIFEST_TTL_MS = 5 * 60 * 1000;
+
+export interface IsolateIndexState {
   prefix: string;
+  artifactPrefix: string;
   reader: BinaryIndexReader;
   manifest: Record<string, unknown>;
+  checkedAt: number;
 }
 
-// Persists across warm Cloudflare Worker requests in the same isolate (~1.9 MB)
+// Persists across warm Cloudflare Worker requests in the same isolate (~1.9 MB).
+// Each in-flight request holds its own immutable IsolateIndexState reference for its lifetime.
 let isolateCache: IsolateIndexState | null = null;
 let initPromise: Promise<IsolateIndexState> | null = null;
 
 export interface EdgeSearchResponse {
   query: string;
   parsed: ParsedAddressQuery;
+  /** Authoritative boolean: true ONLY when road is exact/normalized AND requested house/unit number matched verbatim. */
+  exactMatch: boolean;
+  roadMatchType: MatchType;
+  numberMatchType: NumberMatchType;
   corridors: CorridorResult[];
   addresses: ResolvedAddress[];
   isNearestFallback: boolean;
@@ -38,43 +52,87 @@ export interface EdgeSearchResponse {
   };
 }
 
+function resolveArtifactPrefix(
+  rootPrefix: string,
+  manifest: Record<string, unknown>,
+): string {
+  const subPrefix =
+    typeof manifest.artifact_prefix === "string" &&
+    manifest.artifact_prefix.trim()
+      ? manifest.artifact_prefix.trim().replace(/^\/|\/$/g, "")
+      : "";
+  if (!subPrefix) return rootPrefix;
+  return rootPrefix ? `${rootPrefix}/${subPrefix}` : subPrefix;
+}
+
 export async function getIsolateIndex(
   bucket: R2Bucket,
   prefix: string,
+  ttlMs = DEFAULT_MANIFEST_TTL_MS,
 ): Promise<{ state: IsolateIndexState; coldStart: boolean; initMs: number }> {
-  if (isolateCache && isolateCache.prefix === prefix) {
+  const now = Date.now();
+  if (
+    isolateCache &&
+    isolateCache.prefix === prefix &&
+    now - isolateCache.checkedAt < ttlMs
+  ) {
     return { state: isolateCache, coldStart: false, initMs: 0 };
   }
 
   const t0 = performance.now();
+  const hadCache = isolateCache !== null && isolateCache.prefix === prefix;
+
   if (!initPromise) {
     initPromise = (async () => {
-      const key = (name: string) => (prefix ? `${prefix}/${name}` : name);
-      const [roadObj, corrObj, subObj, strObj, manObj] = await Promise.all([
-        bucket.get(key("road_names.bin")),
-        bucket.get(key("corridors.bin")),
-        bucket.get(key("suburbs.bin")),
-        bucket.get(key("strings.bin")),
-        bucket.get(key("manifest.json")),
+      const rootKey = (name: string) => (prefix ? `${prefix}/${name}` : name);
+      const manObj = await bucket.get(rootKey("manifest.json"));
+      if (!manObj) {
+        throw new Error(
+          `Missing manifest.json in R2 under prefix "${prefix}"`,
+        );
+      }
+      const manifest = await manObj.json<Record<string, unknown>>();
+      validateManifest(manifest);
+
+      const artifactPrefix = resolveArtifactPrefix(prefix, manifest);
+
+      // If manifest still points to the same immutable snapshot, refresh TTL without re-reading .bin files
+      if (
+        isolateCache &&
+        isolateCache.prefix === prefix &&
+        isolateCache.artifactPrefix === artifactPrefix
+      ) {
+        isolateCache = { ...isolateCache, manifest, checkedAt: Date.now() };
+        return isolateCache;
+      }
+
+      const binKey = (name: string) =>
+        artifactPrefix ? `${artifactPrefix}/${name}` : name;
+
+      const [roadObj, corrObj, subObj, strObj] = await Promise.all([
+        bucket.get(binKey("road_names.bin")),
+        bucket.get(binKey("corridors.bin")),
+        bucket.get(binKey("suburbs.bin")),
+        bucket.get(binKey("strings.bin")),
       ]);
 
-      if (!roadObj || !corrObj || !subObj || !strObj || !manObj) {
+      if (!roadObj || !corrObj || !subObj || !strObj) {
         throw new Error(
-          `Missing NZ address index artifacts in R2 under prefix "${prefix}"`,
+          `Missing NZ address binary artifacts in R2 under prefix "${artifactPrefix}"`,
         );
       }
 
-      const [roadNames, corridors, suburbs, strings, manifest] =
-        await Promise.all([
-          roadObj.arrayBuffer(),
-          corrObj.arrayBuffer(),
-          subObj.arrayBuffer(),
-          strObj.arrayBuffer(),
-          manObj.json<Record<string, unknown>>(),
-        ]);
+      const [roadNames, corridors, suburbs, strings] = await Promise.all([
+        roadObj.arrayBuffer(),
+        corrObj.arrayBuffer(),
+        subObj.arrayBuffer(),
+        strObj.arrayBuffer(),
+      ]);
 
+      // Construct brand-new immutable snapshot; in-flight requests keep their previous reference
       const state: IsolateIndexState = {
         prefix,
+        artifactPrefix,
         reader: new BinaryIndexReader(
           roadNames,
           corridors,
@@ -83,6 +141,7 @@ export async function getIsolateIndex(
           manifest,
         ),
         manifest,
+        checkedAt: Date.now(),
       };
       isolateCache = state;
       return state;
@@ -92,7 +151,11 @@ export async function getIsolateIndex(
   }
 
   const state = await initPromise;
-  return { state, coldStart: true, initMs: performance.now() - t0 };
+  return {
+    state,
+    coldStart: !hadCache,
+    initMs: performance.now() - t0,
+  };
 }
 
 export async function readCorridorLeavesFromR2(
@@ -116,6 +179,11 @@ export async function readCorridorLeavesFromR2(
   }
 
   const buf = await obj.arrayBuffer();
+  if (buf.byteLength !== byteLength) {
+    throw new Error(
+      `Truncated R2 range read for "${key}": expected ${byteLength} bytes, got ${buf.byteLength}`,
+    );
+  }
   const leaves = BinaryIndexReader.unpackLeaves(buf, corridor);
   return {
     leaves,
@@ -129,34 +197,47 @@ export async function edgeSearch(
   prefix: string,
   query: string,
   limit = 8,
+  ttlMs = DEFAULT_MANIFEST_TTL_MS,
 ): Promise<EdgeSearchResponse> {
-  const { state, coldStart, initMs } = await getIsolateIndex(bucket, prefix);
+  // Pin this entire request to one immutable IsolateIndexState snapshot
+  const { state, coldStart, initMs } = await getIsolateIndex(
+    bucket,
+    prefix,
+    ttlMs,
+  );
 
   const t1 = performance.now();
   const parsed = parseAddressQuery(query);
-  const corridors =
+  const meta =
     parsed.roadQuery.length >= 2
-      ? state.reader.searchRoads(parsed.roadQuery, {
+      ? state.reader.searchRoadsWithMeta(parsed.roadQuery, {
           maxResults: limit,
           minMaxNum: parsed.numberPart?.num,
         })
-      : [];
+      : { corridors: [] as CorridorResult[], matchType: "none" as MatchType };
+  const corridors = meta.corridors;
+  const roadMatchType = meta.matchType;
   const stage1Ms = performance.now() - t1;
 
   let stage2Ms = 0;
   let r2RangeBytes = 0;
   let isNearestFallback = false;
-  const addresses: ResolvedAddress[] = [];
+  let numberMatchType: NumberMatchType = "none";
+  const exactAddresses: ResolvedAddress[] = [];
+  const prefixAddresses: ResolvedAddress[] = [];
+  let addresses: ResolvedAddress[] = [];
 
-  // When a street number is present, resolve matching leaves via native R2 range reads
-  // for up to the top 3 matching corridors.
   if (parsed.numberPart && corridors.length > 0) {
     const toProbe = corridors.slice(0, Math.min(3, corridors.length));
     const t2 = performance.now();
     const slices = await Promise.all(
       toProbe.map(async (corridor) => ({
         corridor,
-        slice: await readCorridorLeavesFromR2(bucket, prefix, corridor),
+        slice: await readCorridorLeavesFromR2(
+          bucket,
+          state.artifactPrefix,
+          corridor,
+        ),
       })),
     );
     stage2Ms = performance.now() - t2;
@@ -165,28 +246,43 @@ export async function edgeSearch(
       r2RangeBytes += slice.byteLength;
       const matched = matchLeaves(slice.leaves, parsed.numberPart, limit);
       if (matched.exact) {
-        addresses.push(resolveAddress(corridor, matched.exact));
+        exactAddresses.push(resolveAddress(corridor, matched.exact));
       } else if (!matched.isNearestFallback) {
         for (const leaf of matched.matches.slice(0, 3)) {
-          addresses.push(resolveAddress(corridor, leaf));
+          prefixAddresses.push(resolveAddress(corridor, leaf));
         }
       }
     }
 
-    // If no exact or prefix matches were found across probed corridors, return nearest from top corridor
-    if (addresses.length === 0 && slices.length > 0) {
+    if (exactAddresses.length > 0) {
+      numberMatchType = "exact";
+      addresses = exactAddresses;
+    } else if (prefixAddresses.length > 0) {
+      numberMatchType = "prefix";
+      addresses = prefixAddresses;
+    } else if (slices.length > 0) {
       const top = slices[0];
       const nearest = matchLeaves(top.slice.leaves, parsed.numberPart, 5);
-      isNearestFallback = nearest.isNearestFallback;
-      for (const leaf of nearest.matches) {
-        addresses.push(resolveAddress(top.corridor, leaf));
+      if (nearest.matches.length > 0) {
+        numberMatchType = "nearest";
+        isNearestFallback = nearest.isNearestFallback;
+        addresses = nearest.matches.map((leaf) =>
+          resolveAddress(top.corridor, leaf),
+        );
       }
     }
   }
 
+  const exactMatch =
+    (roadMatchType === "exact" || roadMatchType === "normalized") &&
+    numberMatchType === "exact";
+
   return {
     query,
     parsed,
+    exactMatch,
+    roadMatchType,
+    numberMatchType,
     corridors,
     addresses: addresses.slice(0, limit),
     isNearestFallback,
@@ -210,6 +306,7 @@ export interface EdgeReverseGeocodeResponse {
   lat: number;
   lon: number;
   matches: ReverseGeocodeMatch[];
+  outOfCoverage?: boolean;
   telemetry: {
     coldStart: boolean;
     initMs: number;
@@ -228,8 +325,37 @@ export async function edgeReverseGeocode(
   limit = 5,
   probeCorridors = 5,
   maxDistanceMeters = 5000,
+  ttlMs = DEFAULT_MANIFEST_TTL_MS,
 ): Promise<EdgeReverseGeocodeResponse> {
-  const { state, coldStart, initMs } = await getIsolateIndex(bucket, prefix);
+  if (!isValidWgs84(lat, lon)) {
+    throw new RangeError(
+      `Invalid WGS84 coordinates: lat=${String(lat)}, lon=${String(lon)}`,
+    );
+  }
+
+  // Short-circuit obviously out-of-region coordinates with 0 R2 reads
+  if (!isWithinNzBbox(lat, lon)) {
+    return {
+      lat,
+      lon,
+      matches: [],
+      outOfCoverage: true,
+      telemetry: {
+        coldStart: false,
+        initMs: 0,
+        stage1Ms: 0,
+        stage2Ms: 0,
+        r2RangeBytes: 0,
+        corridorsProbed: 0,
+      },
+    };
+  }
+
+  const { state, coldStart, initMs } = await getIsolateIndex(
+    bucket,
+    prefix,
+    ttlMs,
+  );
 
   const t1 = performance.now();
   const nearestCorridors = state.reader.findNearestCorridors(
@@ -243,7 +369,11 @@ export async function edgeReverseGeocode(
   const slices = await Promise.all(
     nearestCorridors.map(async (corridor) => ({
       corridor,
-      slice: await readCorridorLeavesFromR2(bucket, prefix, corridor),
+      slice: await readCorridorLeavesFromR2(
+        bucket,
+        state.artifactPrefix,
+        corridor,
+      ),
     })),
   );
   const stage2Ms = performance.now() - t2;

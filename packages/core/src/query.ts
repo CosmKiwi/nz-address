@@ -162,6 +162,30 @@ export function boundedEditDistance(
 }
 
 /**
+ * Validates that (lat, lon) are finite WGS84 coordinates.
+ */
+export function isValidWgs84(lat: unknown, lon: unknown): boolean {
+  return (
+    typeof lat === "number" &&
+    typeof lon === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180
+  );
+}
+
+/**
+ * Coarse New Zealand bounding-box eligibility filter (with generous coastal margin).
+ * Used to short-circuit obviously out-of-region coordinates before R2/Range reads.
+ */
+export function isWithinNzBbox(lat: number, lon: number): boolean {
+  return lat >= -48.5 && lat <= -33.5 && lon >= 165.5 && lon <= 179.5;
+}
+
+/**
  * Great-circle Haversine distance in metres between two WGS84 coordinates.
  */
 export function haversineMeters(

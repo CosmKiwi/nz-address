@@ -1,10 +1,12 @@
 import {
   haversineMeters,
+  isValidWgs84,
+  isWithinNzBbox,
   parseAddressQuery,
   resolveAddress,
 } from "./query.js";
 import { fetchByteRange } from "./range.js";
-import { BinaryIndexReader } from "./reader.js";
+import { BinaryIndexReader, validateManifest } from "./reader.js";
 import type {
   AddressLeaf,
   CorridorResult,
@@ -21,6 +23,7 @@ const DEFAULT_CDN = "https://cosm.kiwi/nz-address/data";
 
 export class NZAddressSearch {
   private cdnUrl: string;
+  private artifactBaseUrl: string;
   private reader: BinaryIndexReader | null = null;
   private preloadedNumbers: ArrayBuffer | null = null;
   private initPromise: Promise<void> | null = null;
@@ -28,6 +31,7 @@ export class NZAddressSearch {
 
   constructor(options: NZAddressOptions = {}) {
     this.cdnUrl = (options.cdnUrl || DEFAULT_CDN).replace(/\/$/, "");
+    this.artifactBaseUrl = this.cdnUrl;
 
     if (options.buffers) {
       this.reader = new BinaryIndexReader(
@@ -50,29 +54,41 @@ export class NZAddressSearch {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
-      const [roadNames, corridors, suburbs, strings, manifest] =
-        await Promise.all([
-          fetch(`${this.cdnUrl}/road_names.bin`).then((r) => {
-            if (!r.ok) throw new Error(`Failed to fetch road_names.bin: ${r.status}`);
-            return r.arrayBuffer();
-          }),
-          fetch(`${this.cdnUrl}/corridors.bin`).then((r) => {
-            if (!r.ok) throw new Error(`Failed to fetch corridors.bin: ${r.status}`);
-            return r.arrayBuffer();
-          }),
-          fetch(`${this.cdnUrl}/suburbs.bin`).then((r) => {
-            if (!r.ok) throw new Error(`Failed to fetch suburbs.bin: ${r.status}`);
-            return r.arrayBuffer();
-          }),
-          fetch(`${this.cdnUrl}/strings.bin`).then((r) => {
-            if (!r.ok) throw new Error(`Failed to fetch strings.bin: ${r.status}`);
-            return r.arrayBuffer();
-          }),
-          fetch(`${this.cdnUrl}/manifest.json`).then((r) => {
-            if (!r.ok) throw new Error(`Failed to fetch manifest.json: ${r.status}`);
-            return r.json();
-          }),
-        ]);
+      // Fetch manifest first so all binary files and subsequent Range requests
+      // pin to the exact same immutable artifact_prefix (atomic monthly swaps).
+      const manifestRes = await fetch(`${this.cdnUrl}/manifest.json`);
+      if (!manifestRes.ok) {
+        throw new Error(`Failed to fetch manifest.json: ${manifestRes.status}`);
+      }
+      const manifest = await manifestRes.json();
+      validateManifest(manifest);
+      const artifactPrefix =
+        typeof manifest?.artifact_prefix === "string" &&
+        manifest.artifact_prefix.trim()
+          ? manifest.artifact_prefix.trim().replace(/^\/|\/$/g, "")
+          : "";
+      this.artifactBaseUrl = artifactPrefix
+        ? `${this.cdnUrl}/${artifactPrefix}`
+        : this.cdnUrl;
+
+      const [roadNames, corridors, suburbs, strings] = await Promise.all([
+        fetch(`${this.artifactBaseUrl}/road_names.bin`).then((r) => {
+          if (!r.ok) throw new Error(`Failed to fetch road_names.bin: ${r.status}`);
+          return r.arrayBuffer();
+        }),
+        fetch(`${this.artifactBaseUrl}/corridors.bin`).then((r) => {
+          if (!r.ok) throw new Error(`Failed to fetch corridors.bin: ${r.status}`);
+          return r.arrayBuffer();
+        }),
+        fetch(`${this.artifactBaseUrl}/suburbs.bin`).then((r) => {
+          if (!r.ok) throw new Error(`Failed to fetch suburbs.bin: ${r.status}`);
+          return r.arrayBuffer();
+        }),
+        fetch(`${this.artifactBaseUrl}/strings.bin`).then((r) => {
+          if (!r.ok) throw new Error(`Failed to fetch strings.bin: ${r.status}`);
+          return r.arrayBuffer();
+        }),
+      ]);
 
       this.reader = new BinaryIndexReader(
         roadNames,
@@ -81,7 +97,10 @@ export class NZAddressSearch {
         strings,
         manifest,
       );
-    })();
+    })().finally(() => {
+      // Clear promise on completion or failure so transient errors are retryable
+      this.initPromise = null;
+    });
 
     return this.initPromise;
   }
@@ -106,15 +125,20 @@ export class NZAddressSearch {
     await this.init();
     const t0 = performance.now();
     const parsed = parseAddressQuery(query);
-    const corridors =
+    const meta =
       parsed.roadQuery.length >= 2
-        ? this.reader!.searchRoads(parsed.roadQuery, {
+        ? this.reader!.searchRoadsWithMeta(parsed.roadQuery, {
             maxResults,
             minMaxNum: parsed.numberPart?.num,
           })
-        : [];
+        : { corridors: [], matchType: "none" as const };
     const durationMs = performance.now() - t0;
-    return { parsed, corridors, durationMs };
+    return {
+      parsed,
+      corridors: meta.corridors,
+      matchType: meta.matchType,
+      durationMs,
+    };
   }
 
   /**
@@ -166,7 +190,7 @@ export class NZAddressSearch {
       leaves = BinaryIndexReader.unpackLeaves(slice, corridor);
     } else {
       const arrayBuffer = await fetchByteRange({
-        url: `${this.cdnUrl}/numbers.bin`,
+        url: `${this.artifactBaseUrl}/numbers.bin`,
         startByte,
         byteLength,
       });
@@ -192,6 +216,27 @@ export class NZAddressSearch {
     lon: number,
     options: ReverseGeocodeOptions = {},
   ): Promise<ReverseGeocodeResult> {
+    if (!isValidWgs84(lat, lon)) {
+      throw new RangeError(
+        `Invalid WGS84 coordinates: lat=${String(lat)}, lon=${String(lon)}`,
+      );
+    }
+
+    if (!isWithinNzBbox(lat, lon)) {
+      return {
+        lat,
+        lon,
+        matches: [],
+        outOfCoverage: true,
+        telemetry: {
+          stage1Ms: 0,
+          stage2Ms: 0,
+          rangeBytes: 0,
+          corridorsProbed: 0,
+        },
+      };
+    }
+
     await this.init();
     const maxResults = options.maxResults ?? 5;
     const probeCorridors = options.probeCorridors ?? 5;

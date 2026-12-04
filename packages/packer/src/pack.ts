@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import pl from "nodejs-polars";
@@ -65,6 +66,8 @@ function toTitleCase(str: string): string {
 
 export interface PackOptions {
   dataVersion?: string;
+  /** Optional immutable subpath prefix recorded in manifest.json (e.g. "2026-10-LINZ"). */
+  artifactPrefix?: string;
 }
 
 export async function packAddresses(
@@ -361,18 +364,20 @@ export async function packAddresses(
     }
   }
 
-  // 6. Final string pool, manifest & LINZ attribution
+  // 6. Final string pool, manifest (with byte lengths & SHA-256 checksums) & LINZ attribution
   const finalStringsBuf = Buffer.concat(stringPoolBuffers);
+  const finalNumbersBuf = numbersBuf.subarray(0, numbersOffset);
+  const attributionBuf = Buffer.from(LINZ_ATTRIBUTION, "utf8");
+
+  const sha256 = (buf: Buffer | Uint8Array) =>
+    crypto.createHash("sha256").update(buf).digest("hex");
 
   fs.writeFileSync(path.join(outDir, "suburbs.bin"), suburbsBuf);
   fs.writeFileSync(path.join(outDir, "road_names.bin"), roadNamesBuf);
   fs.writeFileSync(path.join(outDir, "corridors.bin"), corridorsBuf);
-  fs.writeFileSync(
-    path.join(outDir, "numbers.bin"),
-    numbersBuf.subarray(0, numbersOffset),
-  );
+  fs.writeFileSync(path.join(outDir, "numbers.bin"), finalNumbersBuf);
   fs.writeFileSync(path.join(outDir, "strings.bin"), finalStringsBuf);
-  fs.writeFileSync(path.join(outDir, "LINZ_ATTRIBUTION.txt"), LINZ_ATTRIBUTION);
+  fs.writeFileSync(path.join(outDir, "LINZ_ATTRIBUTION.txt"), attributionBuf);
 
   const reverseTypeMap = Object.fromEntries(
     Array.from(roadTypeMap.entries()).map(([k, v]) => [v, k]),
@@ -381,9 +386,12 @@ export async function packAddresses(
   const now = new Date();
   const defaultDataVersion = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-LINZ`;
 
-  const manifest = {
+  const manifest: Record<string, unknown> = {
     version: "3.1",
     data_version: options.dataVersion || defaultDataVersion,
+    ...(options.artifactPrefix
+      ? { artifact_prefix: options.artifactPrefix.replace(/^\/|\/$/g, "") }
+      : {}),
     created_at: now.toISOString(),
     road_names_count: sortedRoadNames.length,
     corridors_count: totalCorridors,
@@ -392,6 +400,14 @@ export async function packAddresses(
     road_name_entry_bytes: ROAD_NAME_ENTRY_SIZE,
     corridor_entry_bytes: CORRIDOR_ENTRY_SIZE,
     number_entry_bytes: NUMBER_ENTRY_SIZE,
+    files: {
+      "road_names.bin": { bytes: roadNamesBuf.byteLength, sha256: sha256(roadNamesBuf) },
+      "corridors.bin": { bytes: corridorsBuf.byteLength, sha256: sha256(corridorsBuf) },
+      "suburbs.bin": { bytes: suburbsBuf.byteLength, sha256: sha256(suburbsBuf) },
+      "strings.bin": { bytes: finalStringsBuf.byteLength, sha256: sha256(finalStringsBuf) },
+      "numbers.bin": { bytes: finalNumbersBuf.byteLength, sha256: sha256(finalNumbersBuf) },
+      "LINZ_ATTRIBUTION.txt": { bytes: attributionBuf.byteLength, sha256: sha256(attributionBuf) },
+    },
     street_type_map: reverseTypeMap,
   };
 
