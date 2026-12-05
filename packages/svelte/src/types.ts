@@ -20,8 +20,10 @@ export interface AddressCompleteProps {
   placeholder?: string;
   /** Maximum corridor or number suggestions to display. */
   maxResults?: number;
-  /** Speculatively Range-fetch numbers when <= 2 corridors match a numbered query. */
-  speculativePrefetch?: boolean;
+  /** Minimum road-name characters before firing Range verification for numbered queries (default 3). */
+  minVerifyChars?: number;
+  /** Maximum candidate corridors to Range-verify in parallel for numbered queries (default 16). */
+  probeLimit?: number;
   /** Disable the input. */
   disabled?: boolean;
   /** Optional HTML id for the input element. */

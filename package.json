@@ -11,7 +11,10 @@
     "typecheck": "bun --filter '*' run typecheck",
     "pack:addresses": "bun run --filter @cosmkiwi/nz-address-pack pack",
     "validate:index": "bun run scripts/validate_index.ts",
-    "test:hardening": "bun run scripts/test_hardening.ts"
+    "test:hardening": "bun run scripts/test_hardening.ts",
+    "dev:svelte": "bun run --filter example-svelte-kit dev",
+    "dev:vanilla": "bun run examples/vanilla-html/serve.ts",
+    "dev:worker": "bun run --filter @cosmkiwi/nz-address-worker dev:local"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

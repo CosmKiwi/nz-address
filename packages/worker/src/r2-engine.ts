@@ -208,10 +208,11 @@ export async function edgeSearch(
 
   const t1 = performance.now();
   const parsed = parseAddressQuery(query);
+  const stage1Limit = parsed.numberPart ? Math.max(limit, 16) : limit;
   const meta =
     parsed.roadQuery.length >= 2
       ? state.reader.searchRoadsWithMeta(parsed.roadQuery, {
-          maxResults: limit,
+          maxResults: stage1Limit,
           minMaxNum: parsed.numberPart?.num,
         })
       : { corridors: [] as CorridorResult[], matchType: "none" as MatchType };
@@ -229,7 +230,7 @@ export async function edgeSearch(
   let addresses: ResolvedAddress[] = [];
 
   if (parsed.numberPart && corridors.length > 0) {
-    const toProbe = corridors.slice(0, Math.min(limit, 8));
+    const toProbe = corridors.slice(0, Math.min(stage1Limit, 16));
     const t2 = performance.now();
     const slices = await Promise.all(
       toProbe.map(async (corridor) => ({
@@ -289,7 +290,7 @@ export async function edgeSearch(
     exactMatch,
     roadMatchType,
     numberMatchType,
-    corridors,
+    corridors: corridors.slice(0, limit),
     addresses: addresses.slice(0, limit),
     isNearestFallback,
     telemetry: {

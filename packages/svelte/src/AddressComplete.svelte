@@ -23,7 +23,8 @@
     value = $bindable(""),
     placeholder = "Enter a New Zealand address...",
     maxResults = 8,
-    speculativePrefetch = true,
+    minVerifyChars = 3,
+    probeLimit = 16,
     disabled = false,
     id,
     name,
@@ -98,15 +99,6 @@
         if (!stats.fromCache) allCached = false;
       }
 
-      onTelemetry?.({
-        stage: "range-fetch",
-        durationMs: performance.now() - t0,
-        byteLength: totalBytes,
-        fromCache: allCached,
-        resultCount: slices.length,
-        query: `${numberPart.raw} (${slices.length} street${slices.length === 1 ? "" : "s"})`,
-      });
-
       const realMatches: VerifiedCandidate[] = [];
       for (const { corridor, stats } of slices) {
         const matched = matchLeaves(stats.leaves, numberPart, maxResults);
@@ -121,6 +113,15 @@
           realMatches.push({ corridor, leaf, rank });
         }
       }
+
+      onTelemetry?.({
+        stage: "range-fetch",
+        durationMs: performance.now() - t0,
+        byteLength: totalBytes,
+        fromCache: allCached,
+        resultCount: realMatches.length,
+        query: `${numberPart.raw} (${slices.length} street${slices.length === 1 ? "" : "s"})`,
+      });
 
       if (realMatches.length > 0) {
         realMatches.sort(
@@ -181,11 +182,12 @@
     const ok = await ensureInit();
     if (!ok || seq !== searchSeq) return;
 
-    const result = await engine.search(raw, maxResults);
+    const fetchLimit = Math.max(maxResults, probeLimit);
+    const result = await engine.search(raw, fetchLimit);
     if (seq !== searchSeq) return;
 
     parsedQuery = result.parsed;
-    corridors = result.corridors;
+    corridors = result.corridors.slice(0, maxResults);
     highlightedIndex = 0;
     isOpen = true;
 
@@ -197,14 +199,15 @@
     });
 
     if (
-      speculativePrefetch &&
       result.parsed.numberPart &&
+      result.parsed.roadQuery.length >= minVerifyChars &&
       result.corridors.length > 0
     ) {
       const numPart = result.parsed.numberPart;
+      const toProbe = result.corridors.slice(0, probeLimit);
       verifyTimer = setTimeout(() => {
         if (seq === searchSeq) {
-          void verifyCorridorsForNumber(seq, result.corridors, numPart);
+          void verifyCorridorsForNumber(seq, toProbe, numPart);
         }
       }, 80);
     }
@@ -411,13 +414,13 @@
           </button>
         {/each}
 
-      {:else if parsedQuery?.numberPart && parsedQuery.roadQuery.length < 2}
+      {:else if parsedQuery?.numberPart && parsedQuery.roadQuery.length < minVerifyChars}
         <div class="nz-addr-hint">
           Keep typing the street name...
         </div>
 
       {:else if corridors.length > 0}
-        {#if parsedQuery?.numberPart && speculativePrefetch}
+        {#if parsedQuery?.numberPart}
           <div class="nz-addr-hint">Checking street numbers...</div>
         {:else}
           {#each corridors as corridor, i (corridor.id)}

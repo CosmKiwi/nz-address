@@ -199,7 +199,8 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     "cdn-url",
     "placeholder",
     "max-results",
-    "speculative-prefetch",
+    "min-verify-chars",
+    "probe-limit",
     "disabled",
     "value",
   ];
@@ -267,12 +268,22 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     this.setAttribute("max-results", String(val));
   }
 
-  get speculativePrefetch(): boolean {
-    const attr = this.getAttribute("speculative-prefetch");
-    return attr === null ? true : attr !== "false";
+  get minVerifyChars(): number {
+    const raw = this.getAttribute("min-verify-chars");
+    const parsed = raw ? Number.parseInt(raw, 10) : 3;
+    return Number.isFinite(parsed) && parsed >= 2 ? parsed : 3;
   }
-  set speculativePrefetch(val: boolean) {
-    this.setAttribute("speculative-prefetch", String(val));
+  set minVerifyChars(val: number) {
+    this.setAttribute("min-verify-chars", String(val));
+  }
+
+  get probeLimit(): number {
+    const raw = this.getAttribute("probe-limit");
+    const parsed = raw ? Number.parseInt(raw, 10) : 16;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+  }
+  set probeLimit(val: number) {
+    this.setAttribute("probe-limit", String(val));
   }
 
   get disabled(): boolean {
@@ -477,15 +488,6 @@ export class NZAddressSearchElement extends BaseHTMLElement {
         if (!stats.fromCache) allCached = false;
       }
 
-      this.emitTelemetry({
-        stage: "range-fetch",
-        durationMs: performance.now() - t0,
-        byteLength: totalBytes,
-        fromCache: allCached,
-        resultCount: slices.length,
-        query: `${numberPart.raw} (${slices.length} street${slices.length === 1 ? "" : "s"})`,
-      });
-
       const realMatches: VerifiedCandidate[] = [];
       for (const { corridor, stats } of slices) {
         const matched = matchLeaves(stats.leaves, numberPart, this.maxResults);
@@ -500,6 +502,15 @@ export class NZAddressSearchElement extends BaseHTMLElement {
           realMatches.push({ corridor, leaf, rank });
         }
       }
+
+      this.emitTelemetry({
+        stage: "range-fetch",
+        durationMs: performance.now() - t0,
+        byteLength: totalBytes,
+        fromCache: allCached,
+        resultCount: realMatches.length,
+        query: `${numberPart.raw} (${slices.length} street${slices.length === 1 ? "" : "s"})`,
+      });
 
       if (realMatches.length > 0) {
         realMatches.sort(
@@ -565,11 +576,12 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     const ok = await this.ensureInit();
     if (!ok || seq !== this.searchSeq) return;
 
-    const result = await this.engine.search(raw, this.maxResults);
+    const fetchLimit = Math.max(this.maxResults, this.probeLimit);
+    const result = await this.engine.search(raw, fetchLimit);
     if (seq !== this.searchSeq) return;
 
     this.parsedQuery = result.parsed;
-    this.corridors = result.corridors;
+    this.corridors = result.corridors.slice(0, this.maxResults);
     this.highlightedIndex = 0;
     this.isOpen = true;
     this.renderState();
@@ -581,17 +593,18 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       query: raw,
     });
 
-    // For numbered queries with <= maxResults corridors, Range-verify in parallel so
-    // only real LINZ addresses appear in the dropdown (eliminates phantom addresses & chips).
+    // For numbered queries, Range-verify once roadQuery reaches minVerifyChars (default 3)
+    // so 2-letter prefixes don't waste bandwidth on broad street sets.
     if (
-      this.speculativePrefetch &&
       result.parsed.numberPart &&
+      result.parsed.roadQuery.length >= this.minVerifyChars &&
       result.corridors.length > 0
     ) {
       const numPart = result.parsed.numberPart;
+      const toProbe = result.corridors.slice(0, this.probeLimit);
       this.verifyTimer = setTimeout(() => {
         if (seq === this.searchSeq) {
-          void this.verifyCorridorsForNumber(seq, result.corridors, numPart);
+          void this.verifyCorridorsForNumber(seq, toProbe, numPart);
         }
       }, 80);
     }
@@ -772,7 +785,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
 
     if (
       this.parsedQuery?.numberPart &&
-      this.parsedQuery.roadQuery.length < 2
+      this.parsedQuery.roadQuery.length < this.minVerifyChars
     ) {
       this.dropdownEl.innerHTML = `<div class="hint">Keep typing the street name...</div>`;
       this.dropdownEl.classList.remove("hidden");
@@ -780,9 +793,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     }
 
     if (this.corridors.length > 0) {
-      // Only show unverified corridors when no number was typed (or while Range verification is pending / disabled)
-      const isNumbered = Boolean(this.parsedQuery?.numberPart);
-      if (isNumbered && this.speculativePrefetch) {
+      if (this.parsedQuery?.numberPart) {
         this.dropdownEl.innerHTML = `<div class="hint">Checking street numbers...</div>`;
         this.dropdownEl.classList.remove("hidden");
         return;

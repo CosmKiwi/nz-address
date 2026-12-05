@@ -7,7 +7,6 @@
 
 	let addressText = $state('');
 	let selected = $state<ResolvedAddress | null>(null);
-	let speculativePrefetch = $state(true);
 	let telemetry = $state<AddressTelemetry[]>([]);
 
 	function handleSelect(address: ResolvedAddress) {
@@ -31,17 +30,12 @@
 	<section class="card">
 		<div class="field-header">
 			<label for="nz-addr-demo">NZ Address</label>
-			<label class="toggle">
-				<input type="checkbox" bind:checked={speculativePrefetch} />
-				<span>Speculative Range prefetch</span>
-			</label>
 		</div>
 
 		<AddressComplete
 			id="nz-addr-demo"
 			cdnUrl="/index-data"
 			bind:value={addressText}
-			{speculativePrefetch}
 			onSelect={handleSelect}
 			onTelemetry={handleTelemetry}
 		/>
@@ -152,16 +146,6 @@
 		margin-bottom: 0.5rem;
 		font-size: 0.9rem;
 		font-weight: 600;
-	}
-
-	.toggle {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.4rem;
-		font-weight: 400;
-		font-size: 0.82rem;
-		color: #475569;
-		cursor: pointer;
 	}
 
 	.full-address {
