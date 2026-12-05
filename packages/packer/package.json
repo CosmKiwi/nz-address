@@ -16,6 +16,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "typecheck": "tsc --noEmit",
     "pack": "bun run src/cli.ts"
   },
   "keywords": [

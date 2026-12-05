@@ -69,7 +69,10 @@
 	<section class="card">
 		<h2>Live Telemetry</h2>
 		{#if telemetry.length === 0}
-			<p class="empty">Focus or type in the input above to inspect Stage 1 latency and Stage 2 HTTP 206 Range bytes.</p>
+			<p class="empty">
+				Focus or type in the input above to inspect Stage 1 latency and Stage 2 HTTP 206 Range
+				bytes.
+			</p>
 		{:else}
 			<ul class="log">
 				{#each telemetry as item, idx (idx)}
@@ -99,7 +102,10 @@
 		margin: 0;
 		background: #f8fafc;
 		color: #0f172a;
-		font-family: system-ui, -apple-system, sans-serif;
+		font-family:
+			system-ui,
+			-apple-system,
+			sans-serif;
 	}
 
 	.page {

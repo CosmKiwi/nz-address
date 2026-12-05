@@ -1,0 +1,10 @@
+{
+  "name": "example-vanilla-html",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "bun run serve.ts",
+    "typecheck": "tsc --noEmit"
+  }
+}
