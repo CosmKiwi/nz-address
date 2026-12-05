@@ -1,14 +1,15 @@
 {
   "name": "nz-address-monorepo",
   "private": true,
+  "type": "module",
   "workspaces": [
     "packages/*",
     "examples/*"
   ],
   "scripts": {
-    "build": "bun --filter '*' run build",
-    "test": "bun --filter '*' run test",
-    "typecheck": "bun --filter '*' run typecheck",
+    "build": "bun run --filter '*' build",
+    "test": "bun test",
+    "typecheck": "bun run --filter '*' typecheck",
     "pack:addresses": "bun run --filter @cosmkiwi/nz-address-pack pack",
     "validate:index": "bun run scripts/validate_index.ts",
     "test:hardening": "bun run scripts/test_hardening.ts",

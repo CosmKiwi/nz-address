@@ -48,7 +48,10 @@ function createMockBucket(options: {
       if (name === "manifest.json" && options.manifestOverride) {
         const m = await options.manifestOverride();
         const bytes = new TextEncoder().encode(JSON.stringify(m));
-        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        const ab = bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        ) as ArrayBuffer;
         return {
           key,
           size: bytes.byteLength,
@@ -76,7 +79,10 @@ function createMockBucket(options: {
       } else {
         buf = await fs.readFile(fp);
       }
-      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      const ab = buf.buffer.slice(
+        buf.byteOffset,
+        buf.byteOffset + buf.byteLength,
+      ) as ArrayBuffer;
       return {
         key,
         size: buf.byteLength,

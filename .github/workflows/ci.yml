@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build all packages
+        run: bun run build
+
+      - name: Typecheck all packages
+        run: bun run typecheck
+
+      - name: Run unit & packer round-trip tests
+        run: bun test
+
+      - name: Check & lint SvelteKit example
+        run: |
+          bun run --filter example-svelte-kit check
+          bun run --filter example-svelte-kit lint

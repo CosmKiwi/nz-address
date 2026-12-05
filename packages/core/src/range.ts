@@ -4,7 +4,7 @@ export interface RangeRequestOptions {
   url: string;
   startByte: number;
   byteLength: number;
-  fetchFn?: typeof fetch;
+  fetchFn?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 }
 
 export async function fetchByteRange({
