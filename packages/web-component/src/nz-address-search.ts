@@ -19,6 +19,12 @@ export interface NZAddressTelemetryEventDetail {
   query?: string;
 }
 
+interface VerifiedCandidate {
+  corridor: CorridorResult;
+  leaf: AddressLeaf;
+  rank: number; // 0 = exact, 1 = unit/suffix on same num, 2 = prefix, 3 = nearest fallback
+}
+
 const STYLES = `
 :host {
   display: block;
@@ -55,20 +61,6 @@ const STYLES = `
   cursor: not-allowed;
 }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.18rem 0.5rem;
-  border-radius: 999px;
-  background: var(--nz-addr-chip-bg, #eff6ff);
-  color: var(--nz-addr-chip-fg, #1d4ed8);
-  font-size: 0.85rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.chip-clear,
 .clear-btn {
   display: inline-flex;
   align-items: center;
@@ -83,7 +75,6 @@ const STYLES = `
   opacity: 0.65;
 }
 
-.chip-clear:hover,
 .clear-btn:hover {
   opacity: 1;
 }
@@ -218,8 +209,6 @@ export class NZAddressSearchElement extends BaseHTMLElement {
 
   private rootEl!: HTMLDivElement;
   private inputBoxEl!: HTMLDivElement;
-  private chipEl!: HTMLSpanElement;
-  private chipLabelEl!: HTMLSpanElement;
   private inputEl!: HTMLInputElement;
   private spinnerEl!: HTMLSpanElement;
   private clearBtnEl!: HTMLButtonElement;
@@ -234,18 +223,15 @@ export class NZAddressSearchElement extends BaseHTMLElement {
 
   private parsedQuery: ParsedAddressQuery | null = null;
   private corridors: CorridorResult[] = [];
-  private activeCorridor: CorridorResult | null = null;
-  private activeLeaves: AddressLeaf[] = [];
-  private numberInput = "";
-  private isNearestFallback = false;
-  private inlineLeaves: {
-    corridor: CorridorResult;
-    leaves: AddressLeaf[];
-    isNearestFallback: boolean;
-  } | null = null;
+
+  // Verified address candidates (populated via Range verification for numbered queries,
+  // or after selecting a street in a street-first query)
+  private verifiedCandidates: VerifiedCandidate[] = [];
+  private verifiedHeader: string | null = null;
 
   private highlightedIndex = 0;
   private searchSeq = 0;
+  private verifyTimer: ReturnType<typeof setTimeout> | null = null;
   private mounted = false;
 
   constructor() {
@@ -265,8 +251,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
 
   get placeholder(): string {
     return (
-      this.getAttribute("placeholder") ||
-      "Enter a New Zealand address..."
+      this.getAttribute("placeholder") || "Enter a New Zealand address..."
     );
   }
   set placeholder(val: string) {
@@ -303,7 +288,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
   }
   set value(val: string) {
     this._value = val;
-    if (this.mounted && !this.activeCorridor) {
+    if (this.mounted) {
       this.inputEl.value = val;
       this.renderState();
     }
@@ -333,10 +318,6 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       <style>${STYLES}</style>
       <div class="root">
         <div class="input-box">
-          <span class="chip hidden">
-            <span class="chip-label"></span>
-            <button type="button" class="chip-clear" aria-label="Change street">&times;</button>
-          </span>
           <input
             type="text"
             class="input"
@@ -357,24 +338,18 @@ export class NZAddressSearchElement extends BaseHTMLElement {
 
     this.rootEl = this.shadowRoot.querySelector(".root")!;
     this.inputBoxEl = this.shadowRoot.querySelector(".input-box")!;
-    this.chipEl = this.shadowRoot.querySelector(".chip")!;
-    this.chipLabelEl = this.shadowRoot.querySelector(".chip-label")!;
     this.inputEl = this.shadowRoot.querySelector(".input")!;
     this.spinnerEl = this.shadowRoot.querySelector(".spinner")!;
     this.clearBtnEl = this.shadowRoot.querySelector(".clear-btn")!;
     this.errorEl = this.shadowRoot.querySelector(".error")!;
     this.dropdownEl = this.shadowRoot.querySelector(".dropdown")!;
 
-    const chipClearBtn = this.shadowRoot.querySelector(".chip-clear")!;
-    chipClearBtn.addEventListener("click", () => this.clearActiveCorridor(true));
-
     this.clearBtnEl.addEventListener("click", () => {
+      if (this.verifyTimer) clearTimeout(this.verifyTimer);
       this._value = "";
-      this.activeCorridor = null;
-      this.activeLeaves = [];
-      this.numberInput = "";
       this.corridors = [];
-      this.inlineLeaves = null;
+      this.verifiedCandidates = [];
+      this.verifiedHeader = null;
       this.parsedQuery = null;
       this.isOpen = false;
       this.inputEl.value = "";
@@ -383,21 +358,14 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     });
 
     this.inputEl.addEventListener("input", () => {
-      if (this.activeCorridor) {
-        this.numberInput = this.inputEl.value;
-        this.highlightedIndex = 0;
-        this.isOpen = true;
-        this.renderState();
-      } else {
-        this._value = this.inputEl.value;
-        void this.runSearch(this._value);
-      }
+      this._value = this.inputEl.value;
+      void this.runSearch(this._value);
     });
 
     this.inputEl.addEventListener("focus", () => {
       void this.ensureInit();
       if (
-        this.activeCorridor ||
+        this.verifiedCandidates.length > 0 ||
         this.corridors.length > 0 ||
         this.parsedQuery?.numberPart
       ) {
@@ -424,14 +392,18 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     this.renderState();
   }
 
-  attributeChangedCallback(name: string, oldValue: string | null, newValue: string | null) {
+  attributeChangedCallback(
+    name: string,
+    oldValue: string | null,
+    newValue: string | null,
+  ) {
     if (oldValue === newValue) return;
     if (name === "cdn-url" && !this._customClient) {
       this._engine = null;
     }
     if (name === "value" && newValue !== null) {
       this._value = newValue;
-      if (this.mounted && !this.activeCorridor) {
+      if (this.mounted) {
         this.inputEl.value = newValue;
       }
     }
@@ -450,30 +422,10 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     );
   }
 
-  private getFilteredLeaves(): {
-    leaves: AddressLeaf[];
-    isNearestFallback: boolean;
-  } {
-    if (!this.activeCorridor) {
-      return { leaves: [], isNearestFallback: false };
-    }
-    const res = matchLeaves(
-      this.activeLeaves,
-      this.numberInput,
-      this.maxResults,
-    );
-    return {
-      leaves: res.matches,
-      isNearestFallback:
-        this.numberInput.trim().length > 0
-          ? res.isNearestFallback
-          : this.isNearestFallback,
-    };
-  }
-
   private getVisibleItemCount(): number {
-    if (this.activeCorridor) return this.getFilteredLeaves().leaves.length;
-    if (this.inlineLeaves) return this.inlineLeaves.leaves.length;
+    if (this.verifiedCandidates.length > 0) {
+      return this.verifiedCandidates.length;
+    }
     return this.corridors.length;
   }
 
@@ -500,9 +452,106 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     }
   }
 
+  private async verifyCorridorsForNumber(
+    seq: number,
+    corridors: CorridorResult[],
+    numberPart: NonNullable<ParsedAddressQuery["numberPart"]>,
+  ) {
+    this.isLoadingNumbers = true;
+    this.renderState();
+    const t0 = performance.now();
+
+    try {
+      const slices = await Promise.all(
+        corridors.map(async (corridor) => ({
+          corridor,
+          stats: await this.engine.loadNumbersWithStats(corridor),
+        })),
+      );
+      if (seq !== this.searchSeq) return;
+
+      let totalBytes = 0;
+      let allCached = true;
+      for (const { stats } of slices) {
+        totalBytes += stats.byteLength;
+        if (!stats.fromCache) allCached = false;
+      }
+
+      this.emitTelemetry({
+        stage: "range-fetch",
+        durationMs: performance.now() - t0,
+        byteLength: totalBytes,
+        fromCache: allCached,
+        resultCount: slices.length,
+        query: `${numberPart.raw} (${slices.length} street${slices.length === 1 ? "" : "s"})`,
+      });
+
+      const realMatches: VerifiedCandidate[] = [];
+      for (const { corridor, stats } of slices) {
+        const matched = matchLeaves(stats.leaves, numberPart, this.maxResults);
+        if (matched.isNearestFallback) continue;
+        for (const leaf of matched.matches) {
+          let rank = 2; // prefix match (e.g. 55 -> 554)
+          if (matched.exact && leaf.label === matched.exact.label) {
+            rank = 0; // exact match
+          } else if (leaf.num === numberPart.num) {
+            rank = 1; // same base number (e.g. 1/55, 55A)
+          }
+          realMatches.push({ corridor, leaf, rank });
+        }
+      }
+
+      if (realMatches.length > 0) {
+        realMatches.sort(
+          (a, b) =>
+            a.rank - b.rank || b.corridor.leafCount - a.corridor.leafCount,
+        );
+        this.verifiedCandidates = realMatches.slice(0, this.maxResults);
+        this.verifiedHeader = null;
+        this.highlightedIndex = 0;
+        this.isOpen = true;
+        return;
+      }
+
+      // Zero corridors had an exact/unit/prefix match -> show nearest valid numbers on top corridor
+      if (slices.length > 0) {
+        const top = slices[0];
+        const nearest = matchLeaves(
+          top.stats.leaves,
+          numberPart,
+          Math.min(this.maxResults, 6),
+        );
+        this.verifiedCandidates = nearest.matches.map((leaf) => ({
+          corridor: top.corridor,
+          leaf,
+          rank: 3,
+        }));
+        this.verifiedHeader = `No exact match for ${numberPart.raw} — nearest on ${formatCorridorStreet(top.corridor)}`;
+        this.highlightedIndex = 0;
+        this.isOpen = true;
+      }
+    } catch (err) {
+      if (seq === this.searchSeq) {
+        this.errorMsg =
+          err instanceof Error ? err.message : "Failed to verify street numbers";
+      }
+    } finally {
+      if (seq === this.searchSeq) {
+        this.isLoadingNumbers = false;
+        this.renderState();
+      }
+    }
+  }
+
   private async runSearch(raw: string) {
+    if (this.verifyTimer) {
+      clearTimeout(this.verifyTimer);
+      this.verifyTimer = null;
+    }
+
     const seq = ++this.searchSeq;
-    this.inlineLeaves = null;
+    this.verifiedCandidates = [];
+    this.verifiedHeader = null;
     this.errorMsg = null;
 
     if (!raw.trim()) {
@@ -532,45 +581,19 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       query: raw,
     });
 
+    // For numbered queries with <= maxResults corridors, Range-verify in parallel so
+    // only real LINZ addresses appear in the dropdown (eliminates phantom addresses & chips).
     if (
       this.speculativePrefetch &&
       result.parsed.numberPart &&
-      result.corridors.length > 0 &&
-      result.corridors.length <= 2
+      result.corridors.length > 0
     ) {
-      const primary = result.corridors[0];
-      try {
-        const stats = await this.engine.loadNumbersWithStats(primary);
-        if (seq !== this.searchSeq) return;
-
-        this.emitTelemetry({
-          stage: "range-fetch",
-          durationMs: stats.durationMs,
-          byteLength: stats.byteLength,
-          fromCache: stats.fromCache,
-          resultCount: stats.leaves.length,
-          query: formatCorridorStreet(primary),
-        });
-
-        if (result.corridors.length === 1 && result.parsed.numberPart) {
-          const matched = matchLeaves(
-            stats.leaves,
-            result.parsed.numberPart,
-            this.maxResults,
-          );
-          if (matched.matches.length > 0) {
-            this.inlineLeaves = {
-              corridor: primary,
-              leaves: matched.matches,
-              isNearestFallback: matched.isNearestFallback,
-            };
-            this.highlightedIndex = 0;
-            this.renderState();
-          }
+      const numPart = result.parsed.numberPart;
+      this.verifyTimer = setTimeout(() => {
+        if (seq === this.searchSeq) {
+          void this.verifyCorridorsForNumber(seq, result.corridors, numPart);
         }
-      } catch {
-        // Non-fatal: clicking the corridor will retry and surface any error
-      }
+      }, 80);
     }
   }
 
@@ -600,33 +623,31 @@ export class NZAddressSearchElement extends BaseHTMLElement {
           this.commitSelection(corridor, matched.exact);
           return;
         }
-        this.activeCorridor = corridor;
-        this.activeLeaves = stats.leaves;
-        this.numberInput = numPart.raw;
-        this.isNearestFallback = matched.isNearestFallback;
-        this.inlineLeaves = null;
+        this.verifiedCandidates = matched.matches.map((leaf) => ({
+          corridor,
+          leaf,
+          rank: matched.isNearestFallback ? 3 : 1,
+        }));
+        this.verifiedHeader = matched.isNearestFallback
+          ? `No exact match for ${numPart.raw} — nearest on ${formatCorridorStreet(corridor)}`
+          : `Select number on ${formatCorridorStreet(corridor)}`;
         this.highlightedIndex = 0;
         this.isOpen = true;
-        this.inputEl.value = this.numberInput;
-        this.renderState();
         this.inputEl.focus();
         return;
       }
 
-      this.activeCorridor = corridor;
-      this.activeLeaves = stats.leaves;
-      this.numberInput = "";
-      this.isNearestFallback = false;
-      this.inlineLeaves = null;
+      // Street-first flow: show numbers on this street right in the dropdown
+      this.verifiedCandidates = stats.leaves
+        .slice(0, this.maxResults)
+        .map((leaf) => ({ corridor, leaf, rank: 0 }));
+      this.verifiedHeader = `Select number on ${formatCorridorStreet(corridor)}, ${formatCorridorLocality(corridor)}`;
       this.highlightedIndex = 0;
       this.isOpen = true;
-      this.inputEl.value = "";
-      this.renderState();
       this.inputEl.focus();
     } catch (err) {
       this.errorMsg =
         err instanceof Error ? err.message : "Failed to load street numbers";
-      this.renderState();
     } finally {
       if (seq === this.searchSeq) {
         this.isLoadingNumbers = false;
@@ -638,10 +659,8 @@ export class NZAddressSearchElement extends BaseHTMLElement {
   private commitSelection(corridor: CorridorResult, leaf: AddressLeaf) {
     const resolved = resolveAddress(corridor, leaf);
     this._value = resolved.fullAddress;
-    this.activeCorridor = null;
-    this.activeLeaves = [];
-    this.numberInput = "";
-    this.inlineLeaves = null;
+    this.verifiedCandidates = [];
+    this.verifiedHeader = null;
     this.corridors = [];
     this.parsedQuery = null;
     this.isOpen = false;
@@ -657,38 +676,12 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     );
   }
 
-  private clearActiveCorridor(restoreStreet = true) {
-    const prev = this.activeCorridor;
-    this.activeCorridor = null;
-    this.activeLeaves = [];
-    this.numberInput = "";
-    this.isNearestFallback = false;
-    if (restoreStreet && prev) {
-      this._value = formatCorridorStreet(prev);
-      this.inputEl.value = this._value;
-      void this.runSearch(this._value);
-    } else {
-      this.inputEl.value = this._value;
-      this.renderState();
-    }
-    this.inputEl.focus();
-  }
-
   private handleKeydown(e: KeyboardEvent) {
-    if (e.key === "Backspace" && this.activeCorridor && !this.numberInput) {
-      e.preventDefault();
-      this.clearActiveCorridor(true);
-      return;
-    }
-
     if (e.key === "Escape") {
       if (this.isOpen) {
         e.preventDefault();
         this.isOpen = false;
         this.renderState();
-      } else if (this.activeCorridor) {
-        e.preventDefault();
-        this.clearActiveCorridor(true);
       }
       return;
     }
@@ -706,12 +699,9 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       this.renderDropdown();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (this.activeCorridor) {
-        const leaf = this.getFilteredLeaves().leaves[this.highlightedIndex];
-        if (leaf) this.commitSelection(this.activeCorridor, leaf);
-      } else if (this.inlineLeaves) {
-        const leaf = this.inlineLeaves.leaves[this.highlightedIndex];
-        if (leaf) this.commitSelection(this.inlineLeaves.corridor, leaf);
+      if (this.verifiedCandidates.length > 0) {
+        const picked = this.verifiedCandidates[this.highlightedIndex];
+        if (picked) this.commitSelection(picked.corridor, picked.leaf);
       } else {
         const corridor = this.corridors[this.highlightedIndex];
         if (corridor) void this.handleCorridorSelect(corridor);
@@ -725,22 +715,12 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     this.inputBoxEl.classList.toggle("is-focused", this.isOpen);
     this.inputBoxEl.classList.toggle("is-disabled", this.disabled);
     this.inputEl.disabled = this.disabled;
+    this.inputEl.placeholder = this.placeholder;
     this.inputEl.setAttribute("aria-expanded", String(this.isOpen));
-
-    if (this.activeCorridor) {
-      const street = formatCorridorStreet(this.activeCorridor);
-      this.chipEl.classList.remove("hidden");
-      this.chipLabelEl.textContent = street;
-      this.inputEl.placeholder = `House or unit number on ${street}...`;
-    } else {
-      this.chipEl.classList.add("hidden");
-      this.inputEl.placeholder = this.placeholder;
-    }
 
     const busy = this.isInitializing || this.isLoadingNumbers;
     this.spinnerEl.classList.toggle("hidden", !busy);
-    const hasValue = Boolean(this._value || this.activeCorridor);
-    this.clearBtnEl.classList.toggle("hidden", busy || !hasValue);
+    this.clearBtnEl.classList.toggle("hidden", busy || !this._value);
 
     if (this.errorMsg) {
       this.errorEl.textContent = this.errorMsg;
@@ -766,51 +746,22 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       return;
     }
 
-    if (this.activeCorridor) {
-      const corridor = this.activeCorridor;
-      const { leaves, isNearestFallback } = this.getFilteredLeaves();
-      const street = formatCorridorStreet(corridor);
-      const locality = formatCorridorLocality(corridor);
+    if (this.verifiedCandidates.length > 0) {
+      if (this.verifiedHeader) {
+        const header = document.createElement("div");
+        header.className = "header";
+        header.textContent = this.verifiedHeader;
+        this.dropdownEl.appendChild(header);
+      }
 
-      const header = document.createElement("div");
-      header.className = "header";
-      header.textContent = isNearestFallback
-        ? `No exact match — nearest numbers on ${street}`
-        : `Select number on ${street}, ${locality}`;
-      this.dropdownEl.appendChild(header);
-
-      leaves.forEach((leaf, i) => {
+      this.verifiedCandidates.forEach((item, i) => {
+        const street = formatCorridorStreet(item.corridor);
+        const locality = formatCorridorLocality(item.corridor);
         const btn = this.createOptionButton(
           i,
-          `<strong>${escapeHtml(leaf.label)}</strong> ${escapeHtml(street)}`,
+          `<strong>${escapeHtml(item.leaf.label)}</strong> ${escapeHtml(street)}`,
           escapeHtml(locality),
-          () => this.commitSelection(corridor, leaf),
-        );
-        this.dropdownEl.appendChild(btn);
-      });
-
-      this.dropdownEl.classList.remove("hidden");
-      return;
-    }
-
-    if (this.inlineLeaves) {
-      const { corridor, leaves, isNearestFallback } = this.inlineLeaves;
-      const street = formatCorridorStreet(corridor);
-      const locality = formatCorridorLocality(corridor);
-
-      const header = document.createElement("div");
-      header.className = "header";
-      header.textContent = isNearestFallback
-        ? `Nearest numbers on ${street}`
-        : `${street}, ${locality}`;
-      this.dropdownEl.appendChild(header);
-
-      leaves.forEach((leaf, i) => {
-        const btn = this.createOptionButton(
-          i,
-          `<strong>${escapeHtml(leaf.label)}</strong> ${escapeHtml(street)}`,
-          escapeHtml(locality),
-          () => this.commitSelection(corridor, leaf),
+          () => this.commitSelection(item.corridor, item.leaf),
         );
         this.dropdownEl.appendChild(btn);
       });
@@ -829,19 +780,22 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     }
 
     if (this.corridors.length > 0) {
-      const numRaw = this.parsedQuery?.numberPart?.raw;
+      // Only show unverified corridors when no number was typed (or while Range verification is pending / disabled)
+      const isNumbered = Boolean(this.parsedQuery?.numberPart);
+      if (isNumbered && this.speculativePrefetch) {
+        this.dropdownEl.innerHTML = `<div class="hint">Checking street numbers...</div>`;
+        this.dropdownEl.classList.remove("hidden");
+        return;
+      }
+
       this.corridors.forEach((corridor, i) => {
         const street = formatCorridorStreet(corridor);
         const locality = formatCorridorLocality(corridor);
-        const primaryHtml = numRaw
-          ? `<strong>${escapeHtml(numRaw)}</strong> ${escapeHtml(street)}`
-          : escapeHtml(street);
-        const secondaryHtml = numRaw
-          ? escapeHtml(locality)
-          : `${escapeHtml(locality)} <span class="count">&middot; ${corridor.leafCount} addresses</span>`;
-
-        const btn = this.createOptionButton(i, primaryHtml, secondaryHtml, () =>
-          void this.handleCorridorSelect(corridor),
+        const btn = this.createOptionButton(
+          i,
+          escapeHtml(street),
+          `${escapeHtml(locality)} <span class="count">&middot; ${corridor.leafCount} addresses</span>`,
+          () => void this.handleCorridorSelect(corridor),
         );
         this.dropdownEl.appendChild(btn);
       });

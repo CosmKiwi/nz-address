@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import {
     NZAddressSearch,
     formatCorridorLocality,
@@ -11,6 +10,12 @@
     type ParsedAddressQuery,
   } from "@cosmkiwi/nz-address";
   import type { AddressCompleteProps } from "./types.js";
+
+  interface VerifiedCandidate {
+    corridor: CorridorResult;
+    leaf: AddressLeaf;
+    rank: number; // 0 = exact, 1 = same base num (unit/suffix), 2 = prefix, 3 = nearest fallback
+  }
 
   let {
     cdnUrl,
@@ -27,56 +32,26 @@
   }: AddressCompleteProps = $props();
 
   const listboxId = $derived(id ? `${id}-listbox` : "nz-address-listbox");
-
-  // Search engine instance (uses provided client or lazily creates one for cdnUrl)
   const engine = $derived(client ?? new NZAddressSearch({ cdnUrl }));
 
-  // Component state
   let inputEl = $state<HTMLInputElement | null>(null);
   let isOpen = $state(false);
   let isInitializing = $state(false);
   let isLoadingNumbers = $state(false);
   let errorMsg = $state<string | null>(null);
 
-  // Stage 1 state
   let parsedQuery = $state<ParsedAddressQuery | null>(null);
   let corridors = $state<CorridorResult[]>([]);
-
-  // Stage 2 state (either when picking a number on a chosen corridor, or when 1 corridor matched with speculative prefetch)
-  let activeCorridor = $state<CorridorResult | null>(null);
-  let activeLeaves = $state<AddressLeaf[]>([]);
-  let numberInput = $state("");
-  let isNearestFallback = $state(false);
-
-  // Speculative inline leaves when exactly 1 corridor matches a numbered query
-  let inlineLeaves = $state<{
-    corridor: CorridorResult;
-    leaves: AddressLeaf[];
-    isNearestFallback: boolean;
-  } | null>(null);
+  let verifiedCandidates = $state<VerifiedCandidate[]>([]);
+  let verifiedHeader = $state<string | null>(null);
 
   let highlightedIndex = $state(0);
   let searchSeq = 0;
+  let verifyTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Derived filtered leaves when in pick-number mode
-  const filteredLeaves = $derived.by(() => {
-    if (!activeCorridor) return [];
-    const res = matchLeaves(activeLeaves, numberInput, maxResults);
-    return res.matches;
-  });
-
-  const activeNearestFallback = $derived.by(() => {
-    if (!activeCorridor) return false;
-    if (!numberInput.trim()) return false;
-    return matchLeaves(activeLeaves, numberInput, maxResults).isNearestFallback;
-  });
-
-  // Total selectable items currently visible in the dropdown
-  const visibleItemCount = $derived.by(() => {
-    if (activeCorridor) return filteredLeaves.length;
-    if (inlineLeaves) return inlineLeaves.leaves.length;
-    return corridors.length;
-  });
+  const visibleItemCount = $derived(
+    verifiedCandidates.length > 0 ? verifiedCandidates.length : corridors.length,
+  );
 
   async function ensureInit(): Promise<boolean> {
     if (engine.isReady) return true;
@@ -99,9 +74,101 @@
     }
   }
 
+  async function verifyCorridorsForNumber(
+    seq: number,
+    candidateCorridors: CorridorResult[],
+    numberPart: NonNullable<ParsedAddressQuery["numberPart"]>,
+  ) {
+    isLoadingNumbers = true;
+    const t0 = performance.now();
+
+    try {
+      const slices = await Promise.all(
+        candidateCorridors.map(async (corridor) => ({
+          corridor,
+          stats: await engine.loadNumbersWithStats(corridor),
+        })),
+      );
+      if (seq !== searchSeq) return;
+
+      let totalBytes = 0;
+      let allCached = true;
+      for (const { stats } of slices) {
+        totalBytes += stats.byteLength;
+        if (!stats.fromCache) allCached = false;
+      }
+
+      onTelemetry?.({
+        stage: "range-fetch",
+        durationMs: performance.now() - t0,
+        byteLength: totalBytes,
+        fromCache: allCached,
+        resultCount: slices.length,
+        query: `${numberPart.raw} (${slices.length} street${slices.length === 1 ? "" : "s"})`,
+      });
+
+      const realMatches: VerifiedCandidate[] = [];
+      for (const { corridor, stats } of slices) {
+        const matched = matchLeaves(stats.leaves, numberPart, maxResults);
+        if (matched.isNearestFallback) continue;
+        for (const leaf of matched.matches) {
+          let rank = 2;
+          if (matched.exact && leaf.label === matched.exact.label) {
+            rank = 0;
+          } else if (leaf.num === numberPart.num) {
+            rank = 1;
+          }
+          realMatches.push({ corridor, leaf, rank });
+        }
+      }
+
+      if (realMatches.length > 0) {
+        realMatches.sort(
+          (a, b) =>
+            a.rank - b.rank || b.corridor.leafCount - a.corridor.leafCount,
+        );
+        verifiedCandidates = realMatches.slice(0, maxResults);
+        verifiedHeader = null;
+        highlightedIndex = 0;
+        isOpen = true;
+        return;
+      }
+
+      if (slices.length > 0) {
+        const top = slices[0];
+        const nearest = matchLeaves(
+          top.stats.leaves,
+          numberPart,
+          Math.min(maxResults, 6),
+        );
+        verifiedCandidates = nearest.matches.map((leaf) => ({
+          corridor: top.corridor,
+          leaf,
+          rank: 3,
+        }));
+        verifiedHeader = `No exact match for ${numberPart.raw} — nearest on ${formatCorridorStreet(top.corridor)}`;
+        highlightedIndex = 0;
+        isOpen = true;
+      }
+    } catch (err) {
+      if (seq === searchSeq) {
+        errorMsg =
+          err instanceof Error ? err.message : "Failed to verify street numbers";
+      }
+    } finally {
+      if (seq === searchSeq) isLoadingNumbers = false;
+    }
+  }
+
   async function runSearch(raw: string) {
+    if (verifyTimer) {
+      clearTimeout(verifyTimer);
+      verifyTimer = null;
+    }
+
     const seq = ++searchSeq;
-    inlineLeaves = null;
+    verifiedCandidates = [];
+    verifiedHeader = null;
     errorMsg = null;
 
     if (!raw.trim()) {
@@ -129,46 +196,17 @@
       query: raw,
     });
 
-    // Speculative Stage 2 Range prefetch when user typed a number and narrowed to <= 2 corridors
     if (
       speculativePrefetch &&
       result.parsed.numberPart &&
-      result.corridors.length > 0 &&
-      result.corridors.length <= 2
+      result.corridors.length > 0
     ) {
-      const primary = result.corridors[0];
-      try {
-        const stats = await engine.loadNumbersWithStats(primary);
-        if (seq !== searchSeq) return;
-
-        onTelemetry?.({
-          stage: "range-fetch",
-          durationMs: stats.durationMs,
-          byteLength: stats.byteLength,
-          fromCache: stats.fromCache,
-          resultCount: stats.leaves.length,
-          query: formatCorridorStreet(primary),
-        });
-
-        // If only 1 corridor matched, surface the exact/candidate numbers right in the dropdown!
-        if (result.corridors.length === 1 && result.parsed.numberPart) {
-          const matched = matchLeaves(
-            stats.leaves,
-            result.parsed.numberPart,
-            maxResults,
-          );
-          if (matched.matches.length > 0) {
-            inlineLeaves = {
-              corridor: primary,
-              leaves: matched.matches,
-              isNearestFallback: matched.isNearestFallback,
-            };
-            highlightedIndex = 0;
-          }
+      const numPart = result.parsed.numberPart;
+      verifyTimer = setTimeout(() => {
+        if (seq === searchSeq) {
+          void verifyCorridorsForNumber(seq, result.corridors, numPart);
         }
-      } catch {
-        // Non-fatal: clicking the corridor will retry and surface any error
-      }
+      }, 80);
     }
   }
 
@@ -193,33 +231,30 @@
       const numPart = parsedQuery?.numberPart;
       if (numPart) {
         const matched = matchLeaves(stats.leaves, numPart, maxResults);
-        // Exact match exists -> resolve immediately in a single click!
         if (matched.exact) {
           commitSelection(corridor, matched.exact);
           return;
         }
-        // No exact match (e.g. only 1/34 & 2/34 exist for "34", or nearest fallback) -> let user pick
-        activeCorridor = corridor;
-        activeLeaves = stats.leaves;
-        numberInput = numPart.raw;
-        isNearestFallback = matched.isNearestFallback;
-        inlineLeaves = null;
+        verifiedCandidates = matched.matches.map((leaf) => ({
+          corridor,
+          leaf,
+          rank: matched.isNearestFallback ? 3 : 1,
+        }));
+        verifiedHeader = matched.isNearestFallback
+          ? `No exact match for ${numPart.raw} — nearest on ${formatCorridorStreet(corridor)}`
+          : `Select number on ${formatCorridorStreet(corridor)}`;
         highlightedIndex = 0;
         isOpen = true;
-        await tick();
         inputEl?.focus();
         return;
       }
 
-      // Street-first flow: enter pick-number mode for this corridor
-      activeCorridor = corridor;
-      activeLeaves = stats.leaves;
-      numberInput = "";
-      isNearestFallback = false;
-      inlineLeaves = null;
+      verifiedCandidates = stats.leaves
+        .slice(0, maxResults)
+        .map((leaf) => ({ corridor, leaf, rank: 0 }));
+      verifiedHeader = `Select number on ${formatCorridorStreet(corridor)}, ${formatCorridorLocality(corridor)}`;
       highlightedIndex = 0;
       isOpen = true;
-      await tick();
       inputEl?.focus();
     } catch (err) {
       errorMsg =
@@ -232,62 +267,36 @@
   function commitSelection(corridor: CorridorResult, leaf: AddressLeaf) {
     const resolved = resolveAddress(corridor, leaf);
     value = resolved.fullAddress;
-    activeCorridor = null;
-    activeLeaves = [];
-    numberInput = "";
-    inlineLeaves = null;
+    verifiedCandidates = [];
+    verifiedHeader = null;
     corridors = [];
     parsedQuery = null;
     isOpen = false;
     onSelect?.(resolved);
   }
 
-  function clearActiveCorridor(restoreStreet = true) {
-    const prev = activeCorridor;
-    activeCorridor = null;
-    activeLeaves = [];
-    numberInput = "";
-    isNearestFallback = false;
-    if (restoreStreet && prev) {
-      value = formatCorridorStreet(prev);
-      runSearch(value);
-    }
-    inputEl?.focus();
-  }
-
   function handleInput(e: Event) {
     const target = e.currentTarget as HTMLInputElement;
-    if (activeCorridor) {
-      numberInput = target.value;
-      highlightedIndex = 0;
-      isOpen = true;
-    } else {
-      value = target.value;
-      runSearch(value);
-    }
+    value = target.value;
+    void runSearch(value);
   }
 
   function handleFocus() {
-    ensureInit();
-    if (activeCorridor || corridors.length > 0 || parsedQuery?.numberPart) {
+    void ensureInit();
+    if (
+      verifiedCandidates.length > 0 ||
+      corridors.length > 0 ||
+      parsedQuery?.numberPart
+    ) {
       isOpen = true;
     }
   }
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === "Backspace" && activeCorridor && !numberInput) {
-      e.preventDefault();
-      clearActiveCorridor(true);
-      return;
-    }
-
     if (e.key === "Escape") {
       if (isOpen) {
         e.preventDefault();
         isOpen = false;
-      } else if (activeCorridor) {
-        e.preventDefault();
-        clearActiveCorridor(true);
       }
       return;
     }
@@ -303,15 +312,12 @@
         (highlightedIndex - 1 + visibleItemCount) % visibleItemCount;
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (activeCorridor) {
-        const leaf = filteredLeaves[highlightedIndex];
-        if (leaf) commitSelection(activeCorridor, leaf);
-      } else if (inlineLeaves) {
-        const leaf = inlineLeaves.leaves[highlightedIndex];
-        if (leaf) commitSelection(inlineLeaves.corridor, leaf);
+      if (verifiedCandidates.length > 0) {
+        const picked = verifiedCandidates[highlightedIndex];
+        if (picked) commitSelection(picked.corridor, picked.leaf);
       } else {
         const corridor = corridors[highlightedIndex];
-        if (corridor) handleCorridorSelect(corridor);
+        if (corridor) void handleCorridorSelect(corridor);
       }
     }
   }
@@ -327,20 +333,6 @@
 
 <div class="nz-addr-root" onfocusout={handleBlur}>
   <div class="nz-addr-input-box" class:is-focused={isOpen} class:is-disabled={disabled}>
-    {#if activeCorridor}
-      <span class="nz-addr-chip">
-        <span>{formatCorridorStreet(activeCorridor)}</span>
-        <button
-          type="button"
-          class="nz-addr-chip-clear"
-          aria-label="Change street"
-          onclick={() => clearActiveCorridor(true)}
-        >
-          &times;
-        </button>
-      </span>
-    {/if}
-
     <input
       bind:this={inputEl}
       {id}
@@ -354,10 +346,8 @@
       aria-expanded={isOpen}
       aria-controls={listboxId}
       {disabled}
-      value={activeCorridor ? numberInput : value}
-      placeholder={activeCorridor
-        ? `House or unit number on ${formatCorridorStreet(activeCorridor)}...`
-        : placeholder}
+      {value}
+      {placeholder}
       oninput={handleInput}
       onfocus={handleFocus}
       onkeydown={handleKeydown}
@@ -365,18 +355,17 @@
 
     {#if isInitializing || isLoadingNumbers}
       <span class="nz-addr-spinner" aria-label="Loading"></span>
-    {:else if value || activeCorridor}
+    {:else if value}
       <button
         type="button"
         class="nz-addr-clear"
         aria-label="Clear address"
         onclick={() => {
+          if (verifyTimer) clearTimeout(verifyTimer);
           value = "";
-          activeCorridor = null;
-          activeLeaves = [];
-          numberInput = "";
+          verifiedCandidates = [];
+          verifiedHeader = null;
           corridors = [];
-          inlineLeaves = null;
           parsedQuery = null;
           isOpen = false;
           inputEl?.focus();
@@ -396,16 +385,11 @@
       {#if isInitializing}
         <div class="nz-addr-hint">Loading NZ street index (~2 MB)...</div>
 
-      {:else if activeCorridor}
-        <!-- Pick-number mode for a selected corridor -->
-        <div class="nz-addr-header">
-          {#if activeNearestFallback || isNearestFallback}
-            No exact match — nearest numbers on {formatCorridorStreet(activeCorridor)}
-          {:else}
-            Select number on {formatCorridorStreet(activeCorridor)}, {formatCorridorLocality(activeCorridor)}
-          {/if}
-        </div>
-        {#each filteredLeaves as leaf, i (leaf.label + ":" + i)}
+      {:else if verifiedCandidates.length > 0}
+        {#if verifiedHeader}
+          <div class="nz-addr-header">{verifiedHeader}</div>
+        {/if}
+        {#each verifiedCandidates as item, i (item.corridor.id + ":" + item.leaf.label + ":" + i)}
           <button
             type="button"
             role="option"
@@ -415,45 +399,14 @@
             onmouseenter={() => (highlightedIndex = i)}
             onmousedown={(e) => {
               e.preventDefault();
-              if (activeCorridor) commitSelection(activeCorridor, leaf);
+              commitSelection(item.corridor, item.leaf);
             }}
           >
             <span class="nz-addr-primary">
-              <strong>{leaf.label}</strong> {formatCorridorStreet(activeCorridor)}
+              <strong>{item.leaf.label}</strong> {formatCorridorStreet(item.corridor)}
             </span>
             <span class="nz-addr-secondary">
-              {formatCorridorLocality(activeCorridor)}
-            </span>
-          </button>
-        {/each}
-
-      {:else if inlineLeaves}
-        <!-- Single-corridor fast path with speculatively prefetched exact/unit matches -->
-        <div class="nz-addr-header">
-          {#if inlineLeaves.isNearestFallback}
-            Nearest numbers on {formatCorridorStreet(inlineLeaves.corridor)}
-          {:else}
-            {formatCorridorStreet(inlineLeaves.corridor)}, {formatCorridorLocality(inlineLeaves.corridor)}
-          {/if}
-        </div>
-        {#each inlineLeaves.leaves as leaf, i (leaf.label + ":" + i)}
-          <button
-            type="button"
-            role="option"
-            aria-selected={highlightedIndex === i}
-            class="nz-addr-option"
-            class:is-highlighted={highlightedIndex === i}
-            onmouseenter={() => (highlightedIndex = i)}
-            onmousedown={(e) => {
-              e.preventDefault();
-              if (inlineLeaves) commitSelection(inlineLeaves.corridor, leaf);
-            }}
-          >
-            <span class="nz-addr-primary">
-              <strong>{leaf.label}</strong> {formatCorridorStreet(inlineLeaves.corridor)}
-            </span>
-            <span class="nz-addr-secondary">
-              {formatCorridorLocality(inlineLeaves.corridor)}
+              {formatCorridorLocality(item.corridor)}
             </span>
           </button>
         {/each}
@@ -464,33 +417,32 @@
         </div>
 
       {:else if corridors.length > 0}
-        {#each corridors as corridor, i (corridor.id)}
-          <button
-            type="button"
-            role="option"
-            aria-selected={highlightedIndex === i}
-            class="nz-addr-option"
-            class:is-highlighted={highlightedIndex === i}
-            onmouseenter={() => (highlightedIndex = i)}
-            onmousedown={(e) => {
-              e.preventDefault();
-              handleCorridorSelect(corridor);
-            }}
-          >
-            <span class="nz-addr-primary">
-              {#if parsedQuery?.numberPart}
-                <strong>{parsedQuery.numberPart.raw}</strong>
-              {/if}
-              {formatCorridorStreet(corridor)}
-            </span>
-            <span class="nz-addr-secondary">
-              {formatCorridorLocality(corridor)}
-              {#if !parsedQuery?.numberPart}
+        {#if parsedQuery?.numberPart && speculativePrefetch}
+          <div class="nz-addr-hint">Checking street numbers...</div>
+        {:else}
+          {#each corridors as corridor, i (corridor.id)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={highlightedIndex === i}
+              class="nz-addr-option"
+              class:is-highlighted={highlightedIndex === i}
+              onmouseenter={() => (highlightedIndex = i)}
+              onmousedown={(e) => {
+                e.preventDefault();
+                void handleCorridorSelect(corridor);
+              }}
+            >
+              <span class="nz-addr-primary">
+                {formatCorridorStreet(corridor)}
+              </span>
+              <span class="nz-addr-secondary">
+                {formatCorridorLocality(corridor)}
                 <span class="nz-addr-count">· {corridor.leafCount} addresses</span>
-              {/if}
-            </span>
-          </button>
-        {/each}
+              </span>
+            </button>
+          {/each}
+        {/if}
 
       {:else if value.trim().length >= 2}
         <div class="nz-addr-hint">No matching NZ streets found.</div>
@@ -530,20 +482,6 @@
     cursor: not-allowed;
   }
 
-  .nz-addr-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    padding: 0.18rem 0.5rem;
-    border-radius: 999px;
-    background: var(--nz-addr-chip-bg, #eff6ff);
-    color: var(--nz-addr-chip-fg, #1d4ed8);
-    font-size: 0.85rem;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-
-  .nz-addr-chip-clear,
   .nz-addr-clear {
     display: inline-flex;
     align-items: center;
@@ -558,7 +496,6 @@
     opacity: 0.65;
   }
 
-  .nz-addr-chip-clear:hover,
   .nz-addr-clear:hover {
     opacity: 1;
   }

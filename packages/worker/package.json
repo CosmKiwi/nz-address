@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "dev:local": "bun run scripts/local-dev.ts",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "upload:index": "bun run src/upload_hint.ts"

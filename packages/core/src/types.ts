@@ -84,7 +84,7 @@ export interface SearchCorridorsOptions {
   fuzzyFallback?: boolean;
 }
 
-export type MatchType = "exact" | "normalized" | "fuzzy" | "none";
+export type MatchType = "exact" | "normalized" | "prefix" | "fuzzy" | "none";
 export type NumberMatchType = "exact" | "prefix" | "nearest" | "none";
 
 export interface SmartSearchResult {

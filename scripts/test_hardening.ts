@@ -139,6 +139,11 @@ const baseManifest = JSON.parse(
   assert(rFuzzy.roadMatchType === "fuzzy", `Expected roadMatchType=fuzzy, got ${rFuzzy.roadMatchType}`);
   assert(rFuzzy.numberMatchType === "exact", `Expected numberMatchType=exact, got ${rFuzzy.numberMatchType}`);
 
+  // 1c-bis. Partial road prefix ("55 cab") must be roadMatchType=prefix and exactMatch=false
+  const rRoadPrefix = await edgeSearch(bucket, "v1", "55 cab", 5);
+  assert(rRoadPrefix.exactMatch === false, "'55 cab' must NOT be exactMatch");
+  assert(rRoadPrefix.roadMatchType === "prefix", `Expected roadMatchType=prefix for '55 cab', got ${rRoadPrefix.roadMatchType}`);
+
   // 1d. True exact & normalized exact
   const rExact = await edgeSearch(bucket, "v1", "55 Cable St Wellington", 5);
   assert(rExact.exactMatch === true && rExact.roadMatchType === "exact" && rExact.numberMatchType === "exact", "55 Cable St should be exactMatch=true");

@@ -224,11 +224,12 @@ export async function edgeSearch(
   let isNearestFallback = false;
   let numberMatchType: NumberMatchType = "none";
   const exactAddresses: ResolvedAddress[] = [];
+  const sameNumAddresses: ResolvedAddress[] = [];
   const prefixAddresses: ResolvedAddress[] = [];
   let addresses: ResolvedAddress[] = [];
 
   if (parsed.numberPart && corridors.length > 0) {
-    const toProbe = corridors.slice(0, Math.min(3, corridors.length));
+    const toProbe = corridors.slice(0, Math.min(limit, 8));
     const t2 = performance.now();
     const slices = await Promise.all(
       toProbe.map(async (corridor) => ({
@@ -245,10 +246,14 @@ export async function edgeSearch(
     for (const { corridor, slice } of slices) {
       r2RangeBytes += slice.byteLength;
       const matched = matchLeaves(slice.leaves, parsed.numberPart, limit);
-      if (matched.exact) {
-        exactAddresses.push(resolveAddress(corridor, matched.exact));
-      } else if (!matched.isNearestFallback) {
-        for (const leaf of matched.matches.slice(0, 3)) {
+      if (matched.isNearestFallback) continue;
+
+      for (const leaf of matched.matches) {
+        if (matched.exact && leaf.label === matched.exact.label) {
+          exactAddresses.push(resolveAddress(corridor, leaf));
+        } else if (leaf.num === parsed.numberPart.num) {
+          sameNumAddresses.push(resolveAddress(corridor, leaf));
+        } else {
           prefixAddresses.push(resolveAddress(corridor, leaf));
         }
       }
@@ -256,10 +261,10 @@ export async function edgeSearch(
 
     if (exactAddresses.length > 0) {
       numberMatchType = "exact";
-      addresses = exactAddresses;
-    } else if (prefixAddresses.length > 0) {
+      addresses = [...exactAddresses, ...sameNumAddresses, ...prefixAddresses];
+    } else if (sameNumAddresses.length > 0 || prefixAddresses.length > 0) {
       numberMatchType = "prefix";
-      addresses = prefixAddresses;
+      addresses = [...sameNumAddresses, ...prefixAddresses];
     } else if (slices.length > 0) {
       const top = slices[0];
       const nearest = matchLeaves(top.slice.leaves, parsed.numberPart, 5);
@@ -275,7 +280,8 @@ export async function edgeSearch(
 
   const exactMatch =
     (roadMatchType === "exact" || roadMatchType === "normalized") &&
-    numberMatchType === "exact";
+    numberMatchType === "exact" &&
+    exactAddresses.length === 1;
 
   return {
     query,

@@ -395,6 +395,7 @@ export class BinaryIndexReader {
     const isStateHighwayQuery =
       tokens.includes("state") && tokens.includes("highway");
     let results: CorridorResult[] = [];
+    let matchedRoadPrefix = "";
 
     // Try longest token prefix first so multi-word road names ("Mount Eden", "Te Atatu")
     // match directly, then fall back to shorter prefixes with remaining tokens as locality/type filters.
@@ -418,6 +419,7 @@ export class BinaryIndexReader {
 
       if (candidates.length > 0) {
         results = candidates;
+        matchedRoadPrefix = roadPrefix;
         break;
       }
     }
@@ -435,19 +437,25 @@ export class BinaryIndexReader {
       return { corridors: [], matchType: "none" };
     }
 
-    const firstToken = tokens[0];
     const sorted = results
       .sort((a, b) => {
-        const aExact = foldText(a.roadName) === firstToken ? 1 : 0;
-        const bExact = foldText(b.roadName) === firstToken ? 1 : 0;
+        const aExact = foldText(a.roadName) === matchedRoadPrefix ? 1 : 0;
+        const bExact = foldText(b.roadName) === matchedRoadPrefix ? 1 : 0;
         if (aExact !== bExact) return bExact - aExact;
         return b.leafCount - a.leafCount;
       })
       .slice(0, maxResults);
 
+    const topIsExactRoadName =
+      foldText(sorted[0].roadName) === matchedRoadPrefix;
+
     return {
       corridors: sorted,
-      matchType: wasNormalized ? "normalized" : "exact",
+      matchType: !topIsExactRoadName
+        ? "prefix"
+        : wasNormalized
+          ? "normalized"
+          : "exact",
     };
   }
 
