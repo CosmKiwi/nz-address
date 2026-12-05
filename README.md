@@ -2,30 +2,40 @@
 
 **Zero-API-key New Zealand address infrastructure** — low-latency street search, geocoding, reverse geocoding, and MCP spatial lookup backed by **2.43M LINZ addresses**, static binary indexes (~1.9 MB street index + 18.5 MB `numbers.bin`), and HTTP `206 Partial Content` byte-range requests.
 
-* **Stage 1 (Corridor Search):** `< 0.5 ms` in-memory `O(log N)` binary search over all NZ streets.
-* **Stage 2 (Address & Coordinate Resolution):** Single HTTP `206` Range request (~240 B – 2 KB) for exact street numbers and WGS84 coordinates.
-* **Atomic Monthly Releases:** Binary artifacts are published under immutable versioned prefixes (`max-age=31536000, immutable`) referenced by a short-cached `manifest.json` (`max-age=300`) so clients never mix mismatched indexes and byte offsets.
+- **Stage 1 (Corridor Search):** `< 0.5 ms` in-memory `O(log N)` binary search over all NZ streets.
+- **Stage 2 (Address & Coordinate Resolution):** Single HTTP `206` Range request (~240 B – 2 KB) for exact street numbers and WGS84 coordinates.
+- **Atomic Monthly Releases:** Binary artifacts are published under immutable versioned prefixes (`max-age=31536000, immutable`) referenced by a short-cached `manifest.json` (`max-age=300`) so clients never mix mismatched indexes and byte offsets.
 
 Live demo & reference: **https://cosm.kiwi/nz-address/**
 
 ## Packages
 
-| Package | Description |
-|---|---|
-| [`@cosmkiwi/nz-address`](./packages/core) | Zero-dependency binary reader, smart NZ query parser, fuzzy/typo fallback, reverse geocoder, and HTTP Range client. |
-| [`@cosmkiwi/nz-address-svelte`](./packages/svelte) | Svelte 5 Single Smart Input autocomplete component (`<AddressComplete />`). |
-| [`@cosmkiwi/nz-address-elements`](./packages/web-component) | Zero-dependency vanilla Web Component (`<nz-address-search>`) for React, Vue, Astro, and plain HTML. |
-| [`@cosmkiwi/nz-address-pack`](./packages/packer) | Bun + Polars ETL CLI that packs the LINZ NZ Addresses CSV into the 5 static binary files. |
-| [`@cosmkiwi/nz-address-worker`](./packages/worker) | Cloudflare Worker serving the R2 Range mirror, Edge REST API (`/api/search`, `/api/reverse`), and MCP endpoint (`/mcp`). |
+| Package                                                     | Description                                                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| [`@cosmkiwi/nz-address`](./packages/core)                   | Zero-dependency binary reader, smart NZ query parser, fuzzy/typo fallback, reverse geocoder, and HTTP Range client.      |
+| [`@cosmkiwi/nz-address-svelte`](./packages/svelte)          | Svelte 5 Single Smart Input autocomplete component (`<AddressComplete />`).                                              |
+| [`@cosmkiwi/nz-address-elements`](./packages/web-component) | Zero-dependency vanilla Web Component (`<nz-address-search>`) for React, Vue, Astro, and plain HTML.                     |
+| [`@cosmkiwi/nz-address-pack`](./packages/packer)            | Bun + Polars ETL CLI that packs the LINZ NZ Addresses CSV into the 5 static binary files.                                |
+| [`@cosmkiwi/nz-address-worker`](./packages/worker)          | Cloudflare Worker serving the R2 Range mirror, Edge REST API (`/api/search`, `/api/reverse`), and MCP endpoint (`/mcp`). |
 
 ---
 
 ## Quick Start
 
+All published packages (`@cosmkiwi/nz-address`, `@cosmkiwi/nz-address-svelte`, `@cosmkiwi/nz-address-elements`, `@cosmkiwi/nz-address-pack`) ship standard ESM + TypeScript declarations and work with **npm, pnpm, Yarn, or Bun** on **Node 18+** and all modern browsers.
+
 ### 1. Core JS / TS (`@cosmkiwi/nz-address`)
 
+```bash
+bun install @cosmkiwi/nz-address
+```
+
 ```ts
-import { NZAddressSearch, matchLeaves, resolveAddress } from "@cosmkiwi/nz-address";
+import {
+  NZAddressSearch,
+  matchLeaves,
+  resolveAddress,
+} from "@cosmkiwi/nz-address";
 
 const nz = new NZAddressSearch(); // defaults to https://cosm.kiwi/nz-address/data
 
@@ -44,6 +54,10 @@ const nearest = await nz.reverseGeocode(-41.290659, 174.78167);
 
 ### 2. Svelte 5 (`@cosmkiwi/nz-address-svelte`)
 
+```bash
+bun install @cosmkiwi/nz-address-svelte
+```
+
 ```svelte
 <script lang="ts">
   import { AddressComplete, type ResolvedAddress } from "@cosmkiwi/nz-address-svelte";
@@ -59,9 +73,18 @@ const nearest = await nz.reverseGeocode(-41.290659, 174.78167);
 
 ### 3. Vanilla HTML / React / Vue (`@cosmkiwi/nz-address-elements`)
 
+```bash
+bun install @cosmkiwi/nz-address-elements
+```
+
+Or drop the standalone 32 KB bundle straight into plain HTML:
+
 ```html
 <nz-address-search id="addr"></nz-address-search>
-<script type="module" src="https://cosm.kiwi/nz-address/nz-address-search.bundle.js"></script>
+<script
+  type="module"
+  src="https://cosm.kiwi/nz-address/nz-address-search.bundle.js"
+></script>
 <script type="module">
   document.getElementById("addr").addEventListener("select", (e) => {
     console.log(e.detail); // { fullAddress, streetAddress, suburb, cityOrTa, lat, lon, ... }
@@ -84,9 +107,10 @@ curl "https://cosm.kiwi/nz-address/api/reverse?lat=-41.290659&lon=174.78167"
 **MCP Endpoint (JSON-RPC 2.0 over HTTP):** `POST https://cosm.kiwi/nz-address/mcp`
 
 Exposes three tools backed directly by R2 byte-range reads:
-* `nz_address_search` — Search NZ street corridors and addresses (supports macrons, SH1/Mt/St/dual-city aliases, and typo fallback). Returns `exactMatch`, `roadMatchType`, and `numberMatchType`.
-* `nz_address_geocode` — Resolve a NZ street address to LINZ WGS84 coordinates. Check `exactMatch: true` before auto-accepting; `prefix`, `nearest`, and `fuzzy` matches always return `exactMatch: false` and should be treated as suggestions.
-* `nz_address_reverse_geocode` — Find the nearest LINZ street address(es) for any valid WGS84 `(lat, lon)` with straight-line distance in metres (short-circuits outside NZ coverage with 0 R2 reads).
+
+- `nz_address_search` — Search NZ street corridors and addresses (supports macrons, SH1/Mt/St/dual-city aliases, and typo fallback). Returns `exactMatch`, `roadMatchType`, and `numberMatchType`.
+- `nz_address_geocode` — Resolve a NZ street address to LINZ WGS84 coordinates. Check `exactMatch: true` before auto-accepting; `prefix`, `nearest`, and `fuzzy` matches always return `exactMatch: false` and should be treated as suggestions.
+- `nz_address_reverse_geocode` — Find the nearest LINZ street address(es) for any valid WGS84 `(lat, lon)` with straight-line distance in metres (short-circuits outside NZ coverage with 0 R2 reads).
 
 ```json
 {
@@ -102,8 +126,8 @@ Exposes three tools backed directly by R2 byte-range reads:
 
 ## Hosting, Fair Use & Self-Hosting (BYO Bucket)
 
-* **Public Mirror (`https://cosm.kiwi/nz-address/data`):** Provided free, **as-is, with no uptime SLA or support** for prototyping, personal projects, and low-to-medium traffic apps.
-* **High-Volume / Production Apps:** Please mirror the 5 `.bin` files + `manifest.json` (from the latest GitHub Release or generated with `@cosmkiwi/nz-address-pack`) to your own Cloudflare R2, AWS S3, or static host with `Accept-Ranges: bytes` and CORS enabled, then pass `cdnUrl`:
+- **Public Mirror (`https://cosm.kiwi/nz-address/data`):** Provided free, **as-is, with no uptime SLA or support** for prototyping, personal projects, and low-to-medium traffic apps.
+- **High-Volume / Production Apps:** Please mirror the 5 `.bin` files + `manifest.json` (from the latest GitHub Release or generated with `@cosmkiwi/nz-address-pack`) to your own Cloudflare R2, AWS S3, or static host with `Accept-Ranges: bytes` and CORS enabled, then pass `cdnUrl`:
 
 ```ts
 const nz = new NZAddressSearch({
@@ -115,9 +139,9 @@ const nz = new NZAddressSearch({
 
 ## Limitations & Semantics
 
-* **No NZ Postcodes:** LINZ `layer-123113` does not include postcodes (NZ Post licenses the PAF commercially). If your checkout flow requires verified NZ Postcodes or PO Boxes, a commercial provider is still needed.
-* **Match Confidence (`exactMatch`, `roadMatchType`, `numberMatchType`):** Edge REST and MCP geocode responses separate Stage 1 road matching (`exact | normalized | fuzzy | none`) from Stage 2 house/unit matching (`exact | prefix | nearest | none`) and provide an authoritative `exactMatch` boolean (`true` only when the road is exact/normalized **and** the requested house/unit number matched verbatim). Prefix substitutions, nearest-number fallbacks, and fuzzy road guesses always return `exactMatch: false`.
-* **Reverse Geocoding Semantics:** `reverseGeocode(lat, lon)` returns the nearest LINZ address points ranked by straight-line Haversine distance in metres — not parcel polygon containment. Note also that Stage 1 ranks corridors by centroid proximity, so on very long rural roads or State Highways, increasing `probeCorridors` or checking `distanceMeters` and candidate alternatives is recommended.
+- **No NZ Postcodes:** LINZ `layer-123113` does not include postcodes (NZ Post licenses the PAF commercially). If your checkout flow requires verified NZ Postcodes or PO Boxes, a commercial provider is still needed.
+- **Match Confidence (`exactMatch`, `roadMatchType`, `numberMatchType`):** Edge REST and MCP geocode responses separate Stage 1 road matching (`exact | normalized | prefix | fuzzy | none`) from Stage 2 house/unit matching (`exact | prefix | nearest | none`) and provide an authoritative `exactMatch` boolean (`true` only when the road is exact/normalized, the requested house/unit number matched verbatim, **and** there is a single unambiguous exact address). Prefix substitutions, nearest-number fallbacks, and fuzzy road guesses always return `exactMatch: false`.
+- **Reverse Geocoding Semantics:** `reverseGeocode(lat, lon)` returns the nearest LINZ address points ranked by straight-line Haversine distance in metres — not parcel polygon containment. Note also that Stage 1 ranks corridors by centroid proximity, so on very long rural roads or State Highways, increasing `probeCorridors` or checking `distanceMeters` and candidate alternatives is recommended.
 
 ---
 
@@ -129,40 +153,62 @@ Rather than hosting a relational or full-text database, `@cosmkiwi/nz-address-pa
 
 **Stage 1 — In-Memory Street Index (~1.9 MB uncompressed, loaded once):**
 
-| File | Stride | Records | Size | Layout (Little-Endian) |
-|---|---|---:|---:|---|
-| `road_names.bin` | 10 B | 32,466 | 317 KB | `uint32 nameOffset`, `uint8 nameLen`, `uint8 corridorCount`, `uint32 corridorStartIndex` — sorted in strict ascending NFD-folded ASCII order. |
-| `corridors.bin` | 16 B | 81,103 | 1.24 MB | `uint16 suburbId`, `uint8 typeId`, `uint8 flags`, `uint16 leafCount`, `uint16 qLon`, `uint16 qLat`, `uint16 maxNum`, `uint32 leafOffset`. One record per unique `(road, streetType, suburb)`. |
-| `suburbs.bin` | 16 B | 3,464 | 54 KB | `uint16 id`, `uint16 pad`, `uint32 suburbOff`, `uint32 cityOff`, `uint32 taOff`. |
-| `strings.bin` | var | — | 310 KB | Deduplicated, null-terminated UTF-8 string pool preserving official LINZ casing and macrons. |
+| File             | Stride | Records |    Size | Layout (Little-Endian)                                                                                                                                                                        |
+| ---------------- | ------ | ------: | ------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `road_names.bin` | 10 B   |  32,466 |  317 KB | `uint32 nameOffset`, `uint8 nameLen`, `uint8 corridorCount`, `uint32 corridorStartIndex` — sorted in strict ascending NFD-folded ASCII order.                                                 |
+| `corridors.bin`  | 16 B   |  81,103 | 1.24 MB | `uint16 suburbId`, `uint8 typeId`, `uint8 flags`, `uint16 leafCount`, `uint16 qLon`, `uint16 qLat`, `uint16 maxNum`, `uint32 leafOffset`. One record per unique `(road, streetType, suburb)`. |
+| `suburbs.bin`    | 16 B   |   3,464 |   54 KB | `uint16 id`, `uint16 pad`, `uint32 suburbOff`, `uint32 cityOff`, `uint32 taOff`.                                                                                                              |
+| `strings.bin`    | var    |       — |  310 KB | Deduplicated, null-terminated UTF-8 string pool preserving official LINZ casing and macrons.                                                                                                  |
 
 **Stage 2 — On-Demand Address Leaves (fetched via HTTP `206` Range):**
 
-| File | Stride | Records | Size | Layout (Little-Endian) |
-|---|---|---:|---:|---|
-| `numbers.bin` | 8 B | 2,430,755 | 18.55 MB | `uint16 num`, `uint8 suffixAscii`, `uint8 unit`, `int16 dx`, `int16 dy` — grouped contiguously per corridor and sorted by `(num, suffix, unit)`. |
+| File          | Stride |   Records |     Size | Layout (Little-Endian)                                                                                                                           |
+| ------------- | ------ | --------: | -------: | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `numbers.bin` | 8 B    | 2,430,755 | 18.55 MB | `uint16 num`, `uint8 suffixAscii`, `uint8 unit`, `int16 dx`, `int16 dy` — grouped contiguously per corridor and sorted by `(num, suffix, unit)`. |
 
 **Coordinate Quantization (~1 m precision in 4 bytes/address):**
-* Each corridor's centroid is quantized into two `uint16` values (`qLon`, `qLat`) over New Zealand's bounding box (`166°..179°E`, `-48°..-34°S`).
-* Each individual address stores `int16` deltas (`dx`, `dy`) relative to the **decoded quantized corridor centroid** in `0.00001°` (~1.1 m) steps, eliminating quantization drift while compressing 16-byte float64 coordinates down to 4 bytes.
+
+- Each corridor's centroid is quantized into two `uint16` values (`qLon`, `qLat`) over New Zealand's bounding box (`166°..179°E`, `-48°..-34°S`).
+- Each individual address stores `int16` deltas (`dx`, `dy`) relative to the **decoded quantized corridor centroid** in `0.00001°` (~1.1 m) steps, eliminating quantization drift while compressing 16-byte float64 coordinates down to 4 bytes.
 
 ### 2. Query Execution
 
 1. **Single-Box Parsing & Normalization:** Leading house/unit tokens (`55`, `14B`, `Unit 2, 14`) are separated from the street query. Diacritics/macrons are NFD-folded, NZ shorthands (`SH10`, `Mt`, `Saint`, `Pde`, `Tce`) and trailing dual Māori/English city aliases (`Pōneke`, `Te Whanganui-a-Tara`, `Tāmaki Makaurau`, `Ōtautahi`) are normalized.
 2. **Stage 1 — `O(log N)` Binary Prefix Search (`< 0.5 ms`):**
-   * `BinaryIndexReader` bisects `road_names.bin` (~15 comparisons) using longest-prefix token matching so multi-word roads (`Mount Eden`, `Te Atatu`) resolve directly while trailing tokens filter by street type, suburb, and city.
-   * When a house number is present, corridors with `maxNum < num` are pruned immediately at zero extra cost.
-   * Results are ranked by exact road-name match and property density (`leafCount`). If prefix search returns 0 hits, a bounded Damerau-Levenshtein + mid-string fallback runs automatically and marks `roadMatchType: "fuzzy"`.
+   - `BinaryIndexReader` bisects `road_names.bin` (~15 comparisons) using longest-prefix token matching so multi-word roads (`Mount Eden`, `Te Atatu`) resolve directly while trailing tokens filter by street type, suburb, and city.
+   - When a house number is present, corridors with `maxNum < num` are pruned immediately at zero extra cost.
+   - Results are ranked by exact road-name match and property density (`leafCount`). If prefix search returns 0 hits, a bounded Damerau-Levenshtein + mid-string fallback runs automatically and marks `roadMatchType: "fuzzy"`.
 3. **Stage 2 — Selective Byte-Range Fetch (`~240 B – 2 KB`):**
-   * Using `corridor.leafOffset` and `corridor.leafCount * 8`, the browser client (or Edge Worker via native `R2Bucket.get(..., { range })`) fetches only that corridor's slice of `numbers.bin`.
-   * The 8-byte leaf records are unpacked zero-copy via `DataView`, matched against the requested number/unit (`exact`, `prefix`, or `nearest`), and cached per corridor ID.
+   - Using `corridor.leafOffset` and `corridor.leafCount * 8`, the browser client (or Edge Worker via native `R2Bucket.get(..., { range })`) fetches only that corridor's slice of `numbers.bin`.
+   - The 8-byte leaf records are unpacked zero-copy via `DataView`, matched against the requested number/unit (`exact`, `prefix`, or `nearest`), and cached per corridor ID.
 4. **Reverse Geocoding (`lat, lon` → nearest LINZ address):**
-   * Validates finite WGS84 bounds and short-circuits coordinates outside New Zealand's bounding box with 0 Range reads.
-   * Scans all 81,103 corridor centroids in memory (~3–5 ms), Range-fetches the nearest corridors in parallel, and ranks exact unpacked leaf coordinates by Haversine distance in metres.
+   - Validates finite WGS84 bounds and short-circuits coordinates outside New Zealand's bounding box with 0 Range reads.
+   - Scans all 81,103 corridor centroids in memory (~3–5 ms), Range-fetches the nearest corridors in parallel, and ranks exact unpacked leaf coordinates by Haversine distance in metres.
+
+---
+
+## Local Development
+
+Contributing to this monorepo uses [Bun](https://bun.sh/) (`>= 1.4`) for workspace management, bundling, and local preview servers (end users installing the published npm packages do **not** need Bun).
+
+```bash
+bun install
+bun run build
+
+# Run local demos against ./search_index/
+bun run dev:svelte    # Svelte 5 demo (http://localhost:5173/)
+bun run dev:vanilla   # Vanilla Web Component demo (http://localhost:4173/)
+bun run dev:worker    # Cloudflare Worker local preview (http://localhost:8787/nz-address/)
+
+# Validation & regression tests
+bun run typecheck
+bun run validate:index
+bun run test:hardening
+```
 
 ---
 
 ## Licensing & LINZ Data Attribution
 
-* **Code:** [MIT License](./LICENSE)
-* **Address Data:** Contains data sourced from the **Land Information New Zealand (LINZ) Data Service** (`NZ Addresses`, Layer ID `123113`), licensed for reuse under **Creative Commons Attribution 4.0 International (CC BY 4.0)**, Crown Copyright. Attribution to Land Information New Zealand must be retained when redistributing or using the address dataset.
+- **Code:** [MIT License](./LICENSE)
+- **Address Data:** Contains data sourced from the **Land Information New Zealand (LINZ) Data Service** (`NZ Addresses`, Layer ID `123113`), licensed for reuse under **Creative Commons Attribution 4.0 International (CC BY 4.0)**, Crown Copyright. Attribution to Land Information New Zealand must be retained when redistributing or using the address dataset.

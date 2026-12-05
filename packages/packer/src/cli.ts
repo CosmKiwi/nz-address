@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 import path from "node:path";
 import { Command } from "commander";
 import { packAddresses } from "./pack.js";

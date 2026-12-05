@@ -90,8 +90,15 @@ const port = Number(process.env.PORT || 8787);
 
 const server = Bun.serve({
   port,
-  fetch(request) {
-    return worker.fetch(request, env);
+  async fetch(request) {
+    const res = await worker.fetch(request, env);
+    const headers = new Headers(res.headers);
+    headers.set("Cache-Control", "no-store");
+    return new Response(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
   },
 });
 
