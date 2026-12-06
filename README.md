@@ -1,10 +1,17 @@
 # @cosmkiwi/nz-address
 
-**Zero-API-key New Zealand address infrastructure** — low-latency street search, geocoding, reverse geocoding, and MCP spatial lookup backed by **2.43M LINZ addresses**, static binary indexes (~1.9 MB street index + 18.5 MB `numbers.bin`), and HTTP `206 Partial Content` byte-range requests.
+[![CI](https://github.com/CosmKiwi/nz-address/actions/workflows/ci.yml/badge.svg)](https://github.com/CosmKiwi/nz-address/actions/workflows/ci.yml)
+[![LINZ Weekly Sync](https://github.com/CosmKiwi/nz-address/actions/workflows/update-linz-index.yml/badge.svg)](https://github.com/CosmKiwi/nz-address/actions/workflows/update-linz-index.yml)
+[![R2 Dataset](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcosm.kiwi%2Fnz-address%2Fdata%2Fmanifest.json&query=%24.data_version&label=R2%20LINZ%20data&color=2563eb)](https://cosm.kiwi/nz-address/data/manifest.json)
+[![Addresses](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcosm.kiwi%2Fnz-address%2Fdata%2Fmanifest.json&query=%24.addresses_count&label=addresses&color=0f766e)](https://cosm.kiwi/nz-address/)
+[![npm](https://img.shields.io/npm/v/@cosmkiwi/nz-address?color=cb3837)](https://www.npmjs.com/package/@cosmkiwi/nz-address)
+[![License: MIT](https://img.shields.io/badge/license-MIT%20%2F%20LINZ%20CC%20BY%204.0-64748b)](./LICENSE)
+
+**Zero-API-key New Zealand address infrastructure** — low-latency street search, geocoding, reverse geocoding, and MCP spatial lookup backed by **2.43M+ LINZ addresses**, static binary indexes (~1.9 MB street index + 18.5 MB `numbers.bin`), and HTTP `206 Partial Content` byte-range requests.
 
 - **Stage 1 (Corridor Search):** `< 0.5 ms` in-memory `O(log N)` binary search over all NZ streets.
 - **Stage 2 (Address & Coordinate Resolution):** Single HTTP `206` Range request (~240 B – 2 KB) for exact street numbers and WGS84 coordinates.
-- **Atomic Monthly Releases:** Binary artifacts are published under immutable versioned prefixes (`max-age=31536000, immutable`) referenced by a short-cached `manifest.json` (`max-age=300`) so clients never mix mismatched indexes and byte offsets.
+- **Atomic Weekly Releases:** Synced automatically every Saturday after LINZ's weekly publication. Binary artifacts are published under immutable versioned prefixes (`max-age=31536000, immutable`) referenced by a short-cached `manifest.json` (`max-age=300`) so clients never mix mismatched indexes and byte offsets.
 
 Live demo & reference: **https://cosm.kiwi/nz-address/**
 

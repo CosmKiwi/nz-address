@@ -1,9 +1,9 @@
-name: Monthly LINZ Address Index Update
+name: Weekly LINZ Address Index Update
 
 on:
   schedule:
-    # 1st of every month at 02:00 UTC
-    - cron: "0 2 1 * *"
+    # Every Saturday at 21:00 UTC (~90 min after LINZ's weekly ~19:30 UTC publication)
+    - cron: "0 21 * * 6"
   workflow_dispatch:
 
 # Serialize publications so overlapping cron / manual runs never race on manifest.json
@@ -45,7 +45,7 @@ jobs:
         id: pack
         run: |
           set -euo pipefail
-          DATA_VERSION="$(date -u +%Y-%m)-LINZ"
+          DATA_VERSION="$(date -u +%Y-%m-%d)-LINZ"
           ARTIFACT_PREFIX="${DATA_VERSION}-${GITHUB_RUN_NUMBER}"
           echo "data_version=${DATA_VERSION}" >> "$GITHUB_OUTPUT"
           echo "artifact_prefix=${ARTIFACT_PREFIX}" >> "$GITHUB_OUTPUT"
@@ -103,4 +103,4 @@ jobs:
             ./search_index/manifest.json \
             ./search_index/LINZ_ATTRIBUTION.txt \
             --title "NZ Address Binary Index (${{ steps.pack.outputs.artifact_prefix }})" \
-            --notes "Automated monthly LINZ NZ Addresses (layer-123113) binary index build. Validated before upload."
+            --notes "Automated weekly LINZ NZ Addresses (layer-123113) binary index build. Validated before upload."
