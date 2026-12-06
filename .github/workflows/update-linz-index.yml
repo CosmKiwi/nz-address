@@ -60,34 +60,10 @@ jobs:
 
       - name: Upload verified artifacts atomically to Cloudflare R2
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          ARTIFACT_PREFIX="${{ steps.pack.outputs.artifact_prefix }}"
-
-          # 1. Upload immutable binary artifacts under genuinely unique run-scoped prefix
-          for f in road_names.bin corridors.bin suburbs.bin strings.bin numbers.bin LINZ_ATTRIBUTION.txt; do
-            bunx wrangler r2 object put "nz-address/v1/${ARTIFACT_PREFIX}/${f}" --file "./search_index/${f}" --remote
-          done
-          bunx wrangler r2 object put "nz-address/v1/nz-address-search.bundle.js" \
-            --file "./packages/web-component/dist/nz-address-search.bundle.js" --remote
-
-          # 2. Pre-publication verification: confirm all uploaded immutable objects exist in R2
-          for f in road_names.bin corridors.bin suburbs.bin strings.bin numbers.bin LINZ_ATTRIBUTION.txt; do
-            curl -sfI "https://cosm.kiwi/nz-address/data/${ARTIFACT_PREFIX}/${f}" > /dev/null
-          done
-
-          # 3. Anti-rollback check: refuse to overwrite a newer live manifest from an older queued run
-          NEW_CREATED_AT="$(bun -e 'console.log(JSON.parse(await Bun.file("./search_index/manifest.json").text()).created_at)')"
-          LIVE_CREATED_AT="$(curl -sf https://cosm.kiwi/nz-address/data/manifest.json | bun -e 'const t = await Bun.stdin.text(); try { console.log(JSON.parse(t).created_at || ""); } catch { console.log(""); }' || true)"
-          if [ -n "${LIVE_CREATED_AT}" ] && [[ "${LIVE_CREATED_AT}" > "${NEW_CREATED_AT}" ]]; then
-            echo "Refusing rollback: live manifest (${LIVE_CREATED_AT}) is newer than candidate (${NEW_CREATED_AT})."
-            exit 1
-          fi
-
-          # 4. Publish manifest.json last so clients cut over atomically to the verified immutable prefix
-          bunx wrangler r2 object put "nz-address/v1/manifest.json" --file "./search_index/manifest.json" --remote
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: bun run scripts/upload_r2.ts ./search_index ./packages/web-component/dist/nz-address-search.bundle.js
 
       - name: Publish GitHub Data Release
         env:
