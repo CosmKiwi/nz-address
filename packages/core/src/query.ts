@@ -178,11 +178,12 @@ export function isValidWgs84(lat: unknown, lon: unknown): boolean {
 }
 
 /**
- * Coarse New Zealand bounding-box eligibility filter (with generous coastal margin).
+ * Coarse New Zealand bounding-box eligibility filter (including Chatham Islands across 180°).
  * Used to short-circuit obviously out-of-region coordinates before R2/Range reads.
  */
 export function isWithinNzBbox(lat: number, lon: number): boolean {
-  return lat >= -48.5 && lat <= -33.5 && lon >= 165.5 && lon <= 179.5;
+  const wrappedLon = lon < 0 ? lon + 360 : lon;
+  return lat >= -48.5 && lat <= -33.5 && wrappedLon >= 165.5 && wrappedLon <= 184.5;
 }
 
 /**

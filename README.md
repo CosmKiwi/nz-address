@@ -5,6 +5,7 @@
 [![R2 Dataset](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcosm.kiwi%2Fnz-address%2Fdata%2Fmanifest.json&query=%24.data_version&label=R2%20LINZ%20data&color=2563eb)](https://cosm.kiwi/nz-address/data/manifest.json)
 [![Addresses](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcosm.kiwi%2Fnz-address%2Fdata%2Fmanifest.json&query=%24.addresses_count&label=addresses&color=0f766e)](https://cosm.kiwi/nz-address/)
 [![npm](https://img.shields.io/npm/v/@cosmkiwi/nz-address?color=cb3837)](https://www.npmjs.com/package/@cosmkiwi/nz-address)
+[![Accuracy](https://img.shields.io/badge/accuracy-0.39m%20median%20(99.9995%25%20%3C%201m)-16a34a)](#methodology--binary-format)
 [![License: MIT](https://img.shields.io/badge/license-MIT%20%2F%20LINZ%20CC%20BY%204.0-64748b)](./LICENSE)
 
 **Zero-API-key New Zealand address infrastructure** — low-latency street search, geocoding, reverse geocoding, and MCP spatial lookup backed by **2.43M+ LINZ addresses**, static binary indexes (~1.9 MB street index + 18.5 MB `numbers.bin`), and HTTP `206 Partial Content` byte-range requests.
@@ -193,10 +194,11 @@ Rather than hosting a relational or full-text database, `@cosmkiwi/nz-address-pa
 | ------------- | ------ | --------: | -------: | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `numbers.bin` | 8 B    | 2,430,755 | 18.55 MB | `uint16 num`, `uint8 suffixAscii`, `uint8 unit`, `int16 dx`, `int16 dy` — grouped contiguously per corridor and sorted by `(num, suffix, unit)`. |
 
-**Coordinate Quantization (~1 m precision in 4 bytes/address):**
+**Coordinate Quantization (~0.39 m median error in 4 bytes/address):**
 
-- Each corridor's centroid is quantized into two `uint16` values (`qLon`, `qLat`) over New Zealand's bounding box (`166°..179°E`, `-48°..-34°S`).
+- Each corridor's centroid is quantized into two `uint16` values (`qLon`, `qLat`) over New Zealand's bounding box (`166°..184°E` antimeridian-wrapped to include the Chatham Islands, `-48°..-34°S`).
 - Each individual address stores `int16` deltas (`dx`, `dy`) relative to the **decoded quantized corridor centroid** in `0.00001°` (~1.1 m) steps, eliminating quantization drift while compressing 16-byte float64 coordinates down to 4 bytes.
+- **Measured nationwide accuracy (`bun run audit:coords`, 2.42M LINZ addresses):** `p50 = 0.39 m`, `p95 = 0.61 m`, `p99 = 0.67 m`, `p99.9 = 0.72 m`, with **99.9995% < 1 m** (including 100% of the Chatham Islands). Only 11 back-country stations (`0.0005%`) at the far ends of 80–100 km Marlborough valleys exceed ±27–36 km from their corridor centroid and clamp at `±32767`.
 
 ### 2. Query Execution
 
@@ -229,8 +231,10 @@ bun run dev:worker    # Cloudflare Worker local preview (http://localhost:8787/n
 
 # Validation & regression tests
 bun run typecheck
+bun test
 bun run validate:index
 bun run test:hardening
+bun run audit:coords    # Differential CSV vs .bin coordinate error distribution
 ```
 
 ---

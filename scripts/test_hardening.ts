@@ -351,7 +351,23 @@ const baseManifest = JSON.parse(
   });
   assert(new Uint8Array(sliced).join(",") === "30,40,50", "HTTP 200 fallback must slice exact byte range");
 
-  console.log("✅ 6. Reverse geocode validation, offshore 0-read exit, & Range safety: PASS");
+  // 6f. Oversized MCP body (>16 KB) rejected with 413
+  const rBig = await worker.fetch(
+    new Request("https://cosm.kiwi/nz-address/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "nz_address_search", arguments: { query: "a".repeat(20_000) } },
+      }),
+    }),
+    env,
+  );
+  assert(rBig.status === 413, `Oversized MCP body must return 413, got ${rBig.status}`);
+
+  console.log("✅ 6. Reverse geocode validation, offshore 0-read exit, Range & MCP size safety: PASS");
 }
 
 console.log("\n🎉 All production-hardening regression tests passed.");

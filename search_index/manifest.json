@@ -1,7 +1,11 @@
 {
-  "version": "3.1",
+  "version": "3.2",
   "data_version": "2026-10-LINZ",
-  "created_at": "2026-12-04T08:26:36.279Z",
+  "created_at": "2026-12-06T11:57:20.811Z",
+  "lon_min": 166,
+  "lon_span": 18,
+  "lat_min": -48,
+  "lat_span": 14,
   "road_names_count": 32466,
   "corridors_count": 81103,
   "suburbs_count": 3464,
@@ -9,6 +13,32 @@
   "road_name_entry_bytes": 10,
   "corridor_entry_bytes": 16,
   "number_entry_bytes": 8,
+  "files": {
+    "road_names.bin": {
+      "bytes": 324660,
+      "sha256": "535cb1b0bb5264a97b58d3e82849e149e3dfa5889059d0c94f649a5a2136eed4"
+    },
+    "corridors.bin": {
+      "bytes": 1297648,
+      "sha256": "d2fafd596afe85de69d9d80b872226a9f47ed701768949b29be0dcefde087011"
+    },
+    "suburbs.bin": {
+      "bytes": 55424,
+      "sha256": "3328d19e8076accc137a04e4f20c064cef5a104db415b0bab037bf9bf6e5d4be"
+    },
+    "strings.bin": {
+      "bytes": 317165,
+      "sha256": "7012c5fb18b890f3d4bd77bb672ff13ec47516f434d52ac4249746c15de76e29"
+    },
+    "numbers.bin": {
+      "bytes": 19446040,
+      "sha256": "f15185265b242ba062f706540ec4c2c87e4363f2b7d60bea2c96089dddb51df8"
+    },
+    "LINZ_ATTRIBUTION.txt": {
+      "bytes": 526,
+      "sha256": "a4d322d55606e1c4888fc97a66e58ae1983b6c53d903cb766ecf98d383ec548d"
+    }
+  },
   "street_type_map": {
     "1": "Bay",
     "2": "Cove",

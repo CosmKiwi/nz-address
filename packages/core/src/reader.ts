@@ -11,7 +11,7 @@ import type {
   SearchCorridorsOptions,
 } from "./types.js";
 
-const SUPPORTED_MANIFEST_VERSIONS = new Set(["3.0", "3.1"]);
+const SUPPORTED_MANIFEST_VERSIONS = new Set(["3.0", "3.1", "3.2"]);
 
 /**
  * Validates manifest schema version, required counts, entry sizes, and optional artifact_prefix.
@@ -105,6 +105,10 @@ export class BinaryIndexReader {
   private stringsBuf: Uint8Array;
   private manifest: any;
   private roadNameCount: number;
+  private lonMin: number;
+  private lonSpan: number;
+  private latMin: number;
+  private latSpan: number;
   private decoder = new TextDecoder("utf-8");
   private foldedRoadNamesCache: string[] | null = null;
 
@@ -122,6 +126,10 @@ export class BinaryIndexReader {
     this.stringsBuf = new Uint8Array(strings);
     this.manifest = manifest;
     this.roadNameCount = roadNames.byteLength / 10;
+    this.lonMin = typeof manifest.lon_min === "number" ? manifest.lon_min : 166.0;
+    this.lonSpan = typeof manifest.lon_span === "number" ? manifest.lon_span : 13.0;
+    this.latMin = typeof manifest.lat_min === "number" ? manifest.lat_min : -48.0;
+    this.latSpan = typeof manifest.lat_span === "number" ? manifest.lat_span : 14.0;
   }
 
   private readString(offset: number): string {
@@ -187,8 +195,9 @@ export class BinaryIndexReader {
     const maxNum = this.corridorsBuf.getUint16(cOffset + 10, true);
     const leafOffset = this.corridorsBuf.getUint32(cOffset + 12, true);
 
-    const centroidLon = 166.0 + (qLon / 65535.0) * 13.0;
-    const centroidLat = -48.0 + (qLat / 65535.0) * 14.0;
+    const rawCentroidLon = this.lonMin + (qLon / 65535.0) * this.lonSpan;
+    const centroidLon = rawCentroidLon > 180 ? rawCentroidLon - 360 : rawCentroidLon;
+    const centroidLat = this.latMin + (qLat / 65535.0) * this.latSpan;
     const meta = this.getSuburb(suburbId);
     const roadType = this.manifest.street_type_map?.[typeId] || "";
 
@@ -468,6 +477,7 @@ export class BinaryIndexReader {
     lon: number,
     maxCorridors = 6,
   ): CorridorResult[] {
+    const queryLon = lon < 0 ? lon + 360 : lon;
     const cosLat = Math.cos((lat * Math.PI) / 180);
     const top: Array<{
       distSq: number;
@@ -489,11 +499,11 @@ export class BinaryIndexReader {
 
         const qLon = this.corridorsBuf.getUint16(cOffset + 6, true);
         const qLat = this.corridorsBuf.getUint16(cOffset + 8, true);
-        const cLon = 166.0 + (qLon / 65535.0) * 13.0;
-        const cLat = -48.0 + (qLat / 65535.0) * 14.0;
+        const cLon = this.lonMin + (qLon / 65535.0) * this.lonSpan;
+        const cLat = this.latMin + (qLat / 65535.0) * this.latSpan;
 
         const dLat = cLat - lat;
-        const dLon = (cLon - lon) * cosLat;
+        const dLon = (cLon - queryLon) * cosLat;
         const distSq = dLat * dLat + dLon * dLon;
 
         if (top.length < maxCorridors || distSq < worstDistSq) {
@@ -536,12 +546,15 @@ export class BinaryIndexReader {
       const suffix = suffixCode > 0 ? String.fromCharCode(suffixCode) : "";
       const label = `${unit > 0 ? unit + "/" : ""}${num}${suffix}`;
 
+      const rawLon = corridor.centroidLon + dx * 0.00001;
+      const wrappedLon = rawLon > 180 ? rawLon - 360 : rawLon < -180 ? rawLon + 360 : rawLon;
+
       leaves.push({
         label,
         unit,
         num,
         suffix,
-        lon: Number((corridor.centroidLon + dx * 0.00001).toFixed(6)),
+        lon: Number(wrappedLon.toFixed(6)),
         lat: Number((corridor.centroidLat + dy * 0.00001).toFixed(6)),
       });
     }

@@ -214,14 +214,9 @@ export default {
         const result = await edgeSearch(env.ADDRESS_BUCKET, prefix, q, limit);
         return withCors(Response.json(result));
       } catch (err) {
+        console.error("[nz-address] /api/search error:", err);
         return withCors(
-          Response.json(
-            {
-              error:
-                err instanceof Error ? err.message : "Edge search failed",
-            },
-            { status: 500 },
-          ),
+          Response.json({ error: "Internal search error" }, { status: 500 }),
         );
       }
     }
@@ -257,14 +252,10 @@ export default {
         );
         return withCors(Response.json(result));
       } catch (err) {
+        console.error("[nz-address] /api/reverse error:", err);
         return withCors(
           Response.json(
-            {
-              error:
-                err instanceof Error
-                  ? err.message
-                  : "Edge reverse geocode failed",
-            },
+            { error: "Internal reverse geocode error" },
             { status: 500 },
           ),
         );
@@ -287,12 +278,10 @@ export default {
           }),
         );
       } catch (err) {
+        console.error("[nz-address] /api/health error:", err);
         return withCors(
           Response.json(
-            {
-              ok: false,
-              error: err instanceof Error ? err.message : "Index unavailable",
-            },
+            { ok: false, error: "Index unavailable" },
             { status: 500 },
           ),
         );

@@ -150,9 +150,11 @@ export async function packAddresses(
     const closeParenIdx = shapeStr.indexOf(")", spaceIdx);
     if (spaceIdx === -1 || closeParenIdx === -1) continue;
 
-    const lon = Number.parseFloat(shapeStr.slice(7, spaceIdx));
+    const rawLon = Number.parseFloat(shapeStr.slice(7, spaceIdx));
     const lat = Number.parseFloat(shapeStr.slice(spaceIdx + 1, closeParenIdx));
-    if (Number.isNaN(lon) || Number.isNaN(lat)) continue;
+    if (Number.isNaN(rawLon) || Number.isNaN(lat)) continue;
+    // Wrap antimeridian-crossing NZ islands (Chatham Islands ~ -176.5° -> +183.5°)
+    const lon = rawLon < 0 ? rawLon + 360.0 : rawLon;
 
     // Suburb registration
     const suburbStr = String(row.suburb_locality || "").trim();
@@ -306,10 +308,10 @@ export async function packAddresses(
       const centroidLon = count > 0 ? sumLon / count : 174.0;
       const centroidLat = count > 0 ? sumLat / count : -41.0;
 
-      // Quantize centroid to uint16 (NZ bbox: Lon 166-179°, Lat -48 to -34°)
+      // Quantize centroid to uint16 (NZ bbox incl. Chatham Islands: Lon 166-184° wrapped, Lat -48 to -34°)
       const qLon = Math.max(
         0,
-        Math.min(65535, Math.round(((centroidLon - 166.0) / 13.0) * 65535)),
+        Math.min(65535, Math.round(((centroidLon - 166.0) / 18.0) * 65535)),
       );
       const qLat = Math.max(
         0,
@@ -317,7 +319,7 @@ export async function packAddresses(
       );
 
       // Compute leaf deltas relative to the decoded quantized centroid to eliminate quantization drift
-      const decodedCentroidLon = 166.0 + (qLon / 65535.0) * 13.0;
+      const decodedCentroidLon = 166.0 + (qLon / 65535.0) * 18.0;
       const decodedCentroidLat = -48.0 + (qLat / 65535.0) * 14.0;
 
       const leafStartByte = numbersOffset;
@@ -387,12 +389,16 @@ export async function packAddresses(
   const defaultDataVersion = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-LINZ`;
 
   const manifest: Record<string, unknown> = {
-    version: "3.1",
+    version: "3.2",
     data_version: options.dataVersion || defaultDataVersion,
     ...(options.artifactPrefix
       ? { artifact_prefix: options.artifactPrefix.replace(/^\/|\/$/g, "") }
       : {}),
     created_at: now.toISOString(),
+    lon_min: 166.0,
+    lon_span: 18.0,
+    lat_min: -48.0,
+    lat_span: 14.0,
     road_names_count: sortedRoadNames.length,
     corridors_count: totalCorridors,
     suburbs_count: suburbMap.size,

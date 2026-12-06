@@ -1,0 +1,247 @@
+/**
+ * Differential accuracy audit: compares original LINZ CSV WGS84 coordinates
+ * against the decoded quantized coordinates in ./search_index/ across all 2.43M addresses.
+ *
+ * Run: bun run scripts/measure_coord_error.ts
+ */
+import fs from "node:fs";
+import path from "node:path";
+import pl from "nodejs-polars";
+import {
+  BinaryIndexReader,
+  foldText,
+  haversineMeters,
+} from "../packages/core/dist/index.js";
+
+const csvPath = path.resolve(process.argv[2] || "./data/nz-addresses.csv");
+const indexDir = path.resolve(process.argv[3] || "./search_index");
+
+function toTitleCase(str: string): string {
+  return str
+    .trim()
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+console.time("⏱️  Differential audit time");
+console.log(`Reading CSV: ${csvPath}`);
+let df = pl.readCSV(csvPath, {
+  columns: [
+    "address_number",
+    "address_number_suffix",
+    "unit",
+    "road_name",
+    "road_name_type",
+    "suburb_locality",
+    "town_city",
+    "territorial_authority",
+    "address_lifecycle",
+    "shape",
+  ],
+});
+df = df.filter(pl.col("address_lifecycle").eq(pl.lit("Current")));
+const records = df.toRecords();
+
+// Group CSV rows identically to pack.ts so we can align 1:1 with unpacked search_index leaves
+interface CsvPoint {
+  num: number;
+  suffix: number;
+  unit: number;
+  lon: number;
+  lat: number;
+}
+
+const corridorPoints = new Map<string, CsvPoint[]>();
+
+for (let i = 0; i < records.length; i++) {
+  const row = records[i];
+  const searchKey = foldText(String(row.road_name || ""));
+  if (!searchKey) continue;
+
+  const shapeStr = String(row.shape || "");
+  const spaceIdx = shapeStr.indexOf(" ", 7);
+  const closeParenIdx = shapeStr.indexOf(")", spaceIdx);
+  if (spaceIdx === -1 || closeParenIdx === -1) continue;
+
+  const lon = Number.parseFloat(shapeStr.slice(7, spaceIdx));
+  const lat = Number.parseFloat(shapeStr.slice(spaceIdx + 1, closeParenIdx));
+  if (Number.isNaN(lon) || Number.isNaN(lat)) continue;
+
+  const suburb = String(row.suburb_locality || "").trim().toLowerCase();
+  const city = String(row.town_city || "").trim().toLowerCase();
+  const ta = String(row.territorial_authority || "").trim().toLowerCase();
+  const roadType = toTitleCase(String(row.road_name_type || ""));
+  const key = `${searchKey}|${roadType}|${suburb}|${city || ta}`;
+
+  const parsedNum = Number.parseInt(String(row.address_number), 10);
+  const num =
+    !Number.isNaN(parsedNum) && parsedNum >= 0 && parsedNum <= 65535
+      ? parsedNum
+      : 0;
+  const suffixStr = String(row.address_number_suffix || "")
+    .trim()
+    .toUpperCase();
+  const suffix = suffixStr.length > 0 ? suffixStr.charCodeAt(0) : 0;
+  const unitRaw = Number.parseInt(String(row.unit), 10) || 0;
+  const unit = unitRaw <= 255 ? unitRaw : 0;
+
+  let list = corridorPoints.get(key);
+  if (!list) {
+    list = [];
+    corridorPoints.set(key, list);
+  }
+  list.push({ num, suffix, unit, lon, lat });
+}
+
+// Load packed search_index
+const roadNamesRaw = fs.readFileSync(path.join(indexDir, "road_names.bin"));
+const corridorsRaw = fs.readFileSync(path.join(indexDir, "corridors.bin"));
+const suburbsRaw = fs.readFileSync(path.join(indexDir, "suburbs.bin"));
+const stringsRaw = fs.readFileSync(path.join(indexDir, "strings.bin"));
+const numbersRaw = fs.readFileSync(path.join(indexDir, "numbers.bin"));
+const manifest = JSON.parse(
+  fs.readFileSync(path.join(indexDir, "manifest.json"), "utf8"),
+);
+
+const decoder = new TextDecoder("utf-8");
+const roadView = new DataView(
+  roadNamesRaw.buffer,
+  roadNamesRaw.byteOffset,
+  roadNamesRaw.byteLength,
+);
+const corrView = new DataView(
+  corridorsRaw.buffer,
+  corridorsRaw.byteOffset,
+  corridorsRaw.byteLength,
+);
+const subView = new DataView(
+  suburbsRaw.buffer,
+  suburbsRaw.byteOffset,
+  suburbsRaw.byteLength,
+);
+
+function readStr(off: number): string {
+  let end = off;
+  while (stringsRaw[end] !== 0 && end < stringsRaw.length) end++;
+  return decoder.decode(stringsRaw.subarray(off, end));
+}
+
+const errors = new Float32Array(manifest.addresses_count);
+let compared = 0;
+let lt1m = 0;
+let lt2m = 0;
+let lt5m = 0;
+let gt5m = 0;
+const worst: Array<{ err: number; road: string; suburb: string; label: string }> =
+  [];
+
+for (let r = 0; r < manifest.road_names_count; r++) {
+  const rOff = r * 10;
+  const nameOff = roadView.getUint32(rOff, true);
+  const nameLen = roadView.getUint8(rOff + 4);
+  const corrCount = roadView.getUint8(rOff + 5);
+  const corrStart = roadView.getUint32(rOff + 6, true);
+  const roadName = decoder.decode(
+    stringsRaw.subarray(nameOff, nameOff + nameLen),
+  );
+  const foldedRoad = foldText(roadName);
+
+  for (let c = 0; c < corrCount; c++) {
+    const cOff = (corrStart + c) * 16;
+    const suburbId = corrView.getUint16(cOff + 0, true);
+    const typeId = corrView.getUint8(cOff + 2);
+    const leafCount = corrView.getUint16(cOff + 4, true);
+    const qLon = corrView.getUint16(cOff + 6, true);
+    const qLat = corrView.getUint16(cOff + 8, true);
+    const leafOffset = corrView.getUint32(cOff + 12, true);
+
+    const sOff = (suburbId - 1) * 16;
+    const suburb = readStr(subView.getUint32(sOff + 4, true));
+    const city = readStr(subView.getUint32(sOff + 8, true));
+    const ta = readStr(subView.getUint32(sOff + 12, true));
+    const roadType = manifest.street_type_map?.[typeId] || "";
+
+    const key = `${foldedRoad}|${roadType}|${suburb.toLowerCase()}|${(city || ta).toLowerCase()}`;
+    const csvList = corridorPoints.get(key);
+    if (!csvList || csvList.length !== leafCount) continue;
+
+    csvList.sort(
+      (a, b) => a.num - b.num || a.suffix - b.suffix || a.unit - b.unit,
+    );
+
+    const lonMin = typeof manifest.lon_min === "number" ? manifest.lon_min : 166.0;
+    const lonSpan = typeof manifest.lon_span === "number" ? manifest.lon_span : 13.0;
+    const latMin = typeof manifest.lat_min === "number" ? manifest.lat_min : -48.0;
+    const latSpan = typeof manifest.lat_span === "number" ? manifest.lat_span : 14.0;
+    const rawCentroidLon = lonMin + (qLon / 65535.0) * lonSpan;
+    const centroidLon = rawCentroidLon > 180 ? rawCentroidLon - 360 : rawCentroidLon;
+    const centroidLat = latMin + (qLat / 65535.0) * latSpan;
+    const slice = numbersRaw.subarray(leafOffset, leafOffset + leafCount * 8);
+    const leaves = BinaryIndexReader.unpackLeaves(slice, {
+      centroidLon,
+      centroidLat,
+      leafCount,
+    });
+
+    for (let i = 0; i < leafCount; i++) {
+      const err = haversineMeters(
+        csvList[i].lat,
+        csvList[i].lon,
+        leaves[i].lat,
+        leaves[i].lon,
+      );
+      errors[compared++] = err;
+      if (err < 1) lt1m++;
+      if (err < 2) lt2m++;
+      if (err < 5) lt5m++;
+      if (err >= 5) {
+        gt5m++;
+        if (worst.length < 10 || err > worst[worst.length - 1].err) {
+          worst.push({
+            err,
+            road: `${roadName} ${roadType}`.trim(),
+            suburb,
+            label: leaves[i].label,
+          });
+          worst.sort((a, b) => b.err - a.err);
+          if (worst.length > 10) worst.pop();
+        }
+      }
+    }
+  }
+}
+
+const used = errors.subarray(0, compared);
+used.sort();
+
+const pct = (p: number) => used[Math.min(used.length - 1, Math.floor(used.length * p))];
+
+console.timeEnd("⏱️  Differential audit time");
+console.log(`\n📊 Coordinate Quantization Error Distribution (${compared.toLocaleString()} / ${manifest.addresses_count.toLocaleString()} addresses matched):`);
+console.log(`  - p50 (median) : ${pct(0.5).toFixed(3)} m`);
+console.log(`  - p95          : ${pct(0.95).toFixed(3)} m`);
+console.log(`  - p99          : ${pct(0.99).toFixed(3)} m`);
+console.log(`  - p99.9        : ${pct(0.999).toFixed(3)} m`);
+console.log(`  - max          : ${used[used.length - 1].toFixed(3)} m`);
+console.log(`\n  - < 1 m        : ${((lt1m / compared) * 100).toFixed(3)}% (${lt1m.toLocaleString()})`);
+console.log(`  - < 2 m        : ${((lt2m / compared) * 100).toFixed(3)}% (${lt2m.toLocaleString()})`);
+console.log(`  - < 5 m        : ${((lt5m / compared) * 100).toFixed(3)}% (${lt5m.toLocaleString()})`);
+console.log(`  - >= 5 m       : ${((gt5m / compared) * 100).toFixed(4)}% (${gt5m.toLocaleString()})`);
+
+if (worst.length > 0) {
+  console.log("\n⚠️  Largest outliers (>= 5 m, likely int16 delta clamping on very long corridors):");
+  for (const w of worst) {
+    console.log(`  - ${w.err.toFixed(1)} m : ${w.label} ${w.road}, ${w.suburb}`);
+  }
+}
+
+// Fail CI if coordinate quantization accuracy regresses
+const p999 = pct(0.999);
+const pctUnder1m = (lt1m / compared) * 100;
+if (compared < 2_000_000 || p999 > 2.0 || pctUnder1m < 99.9) {
+  console.error(
+    `❌ ACCURACY GATE FAILED: compared=${compared}, p99.9=${p999.toFixed(3)}m, <1m=${pctUnder1m.toFixed(3)}%`,
+  );
+  process.exit(1);
+}
+console.log("\n✅ Coordinate accuracy gate passed (p99.9 <= 2m, >= 99.9% within 1m).");

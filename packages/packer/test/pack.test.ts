@@ -43,7 +43,7 @@ describe("packer -> core round-trip", () => {
       const manifest = JSON.parse(
         fs.readFileSync(path.join(outDir, "manifest.json"), "utf8"),
       );
-      expect(manifest.version).toBe("3.1");
+      expect(manifest.version).toBe("3.2");
       expect(manifest.data_version).toBe("2026-12-TEST");
       expect(manifest.artifact_prefix).toBe("2026-12-TEST-1");
       expect(manifest.addresses_count).toBe(4); // Retired row excluded

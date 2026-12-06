@@ -88,14 +88,34 @@ function jsonRpcError(
   return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
 }
 
+const MAX_MCP_BODY_BYTES = 16_384;
+
 export async function handleMcpRequest(
   request: Request,
   bucket: R2Bucket,
   prefix: string,
 ): Promise<Response> {
+  const contentLength = Number.parseInt(
+    request.headers.get("content-length") || "",
+    10,
+  );
+  if (Number.isFinite(contentLength) && contentLength > MAX_MCP_BODY_BYTES) {
+    return Response.json(
+      jsonRpcError(null, -32600, "Request body exceeds 16 KB limit"),
+      { status: 413 },
+    );
+  }
+
   let body: JsonRpcRequest;
   try {
-    body = (await request.json()) as JsonRpcRequest;
+    const rawText = await request.text();
+    if (rawText.length > MAX_MCP_BODY_BYTES) {
+      return Response.json(
+        jsonRpcError(null, -32600, "Request body exceeds 16 KB limit"),
+        { status: 413 },
+      );
+    }
+    body = JSON.parse(rawText) as JsonRpcRequest;
   } catch {
     return Response.json(jsonRpcError(null, -32700, "Parse error"), {
       status: 400,
