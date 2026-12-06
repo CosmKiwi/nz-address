@@ -1,6 +1,6 @@
 {
   "name": "@cosmkiwi/nz-address-pack",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ETL and binary serialization CLI for LINZ NZ address data",
   "type": "module",
   "bin": {
@@ -28,6 +28,11 @@
     "binary-index"
   ],
   "homepage": "https://cosm.kiwi/nz-address/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CosmKiwi/nz-address.git",
+    "directory": "packages/packer"
+  },
   "dependencies": {
     "commander": "^12.1.0",
     "nodejs-polars": "^0.26.1"
