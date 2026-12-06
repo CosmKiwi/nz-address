@@ -142,6 +142,26 @@ const nz = new NZAddressSearch({
 });
 ```
 
+### Self-Hosting the Cloudflare Worker & Automated Weekly Sync
+
+If you want your own private R2 mirror, Edge REST API, and MCP endpoint with automated weekly LINZ updates:
+
+1. **Fork this repo** and create a private Cloudflare R2 bucket named `nz-address` (keep public access disabled).
+2. **Create a single-bucket R2 API Token** (Cloudflare Dashboard → R2 → Manage R2 API Tokens → **Object Read & Write**, scoped strictly to `nz-address`).
+3. **Add 4 GitHub Repository Secrets** (`Settings → Secrets and variables → Actions`):
+   - `LINZ_API_KEY` — Free API key from the [LINZ Data Service](https://data.linz.govt.nz/).
+   - `R2_ENDPOINT` — `https://<account_id>.r2.cloudflarestorage.com`
+   - `R2_ACCESS_KEY_ID` — Single-bucket R2 token Access Key ID.
+   - `R2_SECRET_ACCESS_KEY` — Single-bucket R2 token Secret Access Key.
+4. **Update [`packages/worker/wrangler.jsonc`](./packages/worker/wrangler.jsonc)** with your domain route, then trigger the **Weekly LINZ Address Index Update** workflow once manually and deploy:
+
+```bash
+bunx wrangler login
+bun run --filter @cosmkiwi/nz-address-worker deploy
+```
+
+*(Tip: Add a Cloudflare WAF rate-limiting rule on `/nz-address/api/*` and `/nz-address/mcp` to protect your Worker quota.)*
+
 ---
 
 ## Limitations & Semantics

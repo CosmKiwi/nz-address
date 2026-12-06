@@ -5,9 +5,9 @@
   "description": "Cloudflare Worker serving cosm.kiwi/nz-address (R2 Range mirror, Edge REST API, MCP endpoint, and live demo)",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "bunx wrangler dev",
     "dev:local": "bun run scripts/local-dev.ts",
-    "deploy": "wrangler deploy",
+    "deploy": "bunx wrangler deploy",
     "typecheck": "tsc --noEmit",
     "upload:index": "bun run src/upload_hint.ts"
   },
