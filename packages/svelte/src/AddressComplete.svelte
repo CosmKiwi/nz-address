@@ -45,6 +45,7 @@
   let corridors = $state<CorridorResult[]>([]);
   let verifiedCandidates = $state<VerifiedCandidate[]>([]);
   let verifiedHeader = $state<string | null>(null);
+  let hasMoreMatches = $state(false);
 
   let highlightedIndex = $state(0);
   let searchSeq = 0;
@@ -128,6 +129,7 @@
           (a, b) =>
             a.rank - b.rank || b.corridor.leafCount - a.corridor.leafCount,
         );
+        if (realMatches.length > maxResults) hasMoreMatches = true;
         verifiedCandidates = realMatches.slice(0, maxResults);
         verifiedHeader = null;
         highlightedIndex = 0;
@@ -170,6 +172,7 @@
     const seq = ++searchSeq;
     verifiedCandidates = [];
     verifiedHeader = null;
+    hasMoreMatches = false;
     errorMsg = null;
 
     if (!raw.trim()) {
@@ -183,10 +186,11 @@
     if (!ok || seq !== searchSeq) return;
 
     const fetchLimit = Math.max(maxResults, probeLimit);
-    const result = await engine.search(raw, fetchLimit);
+    const result = await engine.search(raw, fetchLimit + 1);
     if (seq !== searchSeq) return;
 
     parsedQuery = result.parsed;
+    hasMoreMatches = result.corridors.length > (result.parsed.numberPart ? probeLimit : maxResults);
     corridors = result.corridors.slice(0, maxResults);
     highlightedIndex = 0;
     isOpen = true;
@@ -413,6 +417,9 @@
             </span>
           </button>
         {/each}
+        {#if hasMoreMatches}
+          <div class="nz-addr-footer">More streets match — type suburb or town to narrow</div>
+        {/if}
 
       {:else if parsedQuery?.numberPart && parsedQuery.roadQuery.length < minVerifyChars}
         <div class="nz-addr-hint">
@@ -445,6 +452,9 @@
               </span>
             </button>
           {/each}
+          {#if hasMoreMatches}
+            <div class="nz-addr-footer">More streets match — type suburb or town to narrow</div>
+          {/if}
         {/if}
 
       {:else if value.trim().length >= 2}
@@ -590,6 +600,14 @@
   .nz-addr-hint {
     padding: 0.65rem 0.75rem;
     font-size: 0.85rem;
+    color: var(--nz-addr-muted, #64748b);
+  }
+
+  .nz-addr-footer {
+    padding: 0.45rem 0.65rem;
+    border-top: 1px solid var(--nz-addr-border, #e2e8f0);
+    margin-top: 0.2rem;
+    font-size: 0.78rem;
     color: var(--nz-addr-muted, #64748b);
   }
 

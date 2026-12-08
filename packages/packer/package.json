@@ -1,6 +1,6 @@
 {
   "name": "@cosmkiwi/nz-address-pack",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "ETL and binary serialization CLI for LINZ NZ address data",
   "type": "module",
   "bin": {

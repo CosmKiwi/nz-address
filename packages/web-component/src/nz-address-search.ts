@@ -170,6 +170,14 @@ const STYLES = `
   color: var(--nz-addr-muted, #64748b);
 }
 
+.footer {
+  padding: 0.45rem 0.65rem;
+  border-top: 1px solid var(--nz-addr-border, #e2e8f0);
+  margin-top: 0.2rem;
+  font-size: 0.78rem;
+  color: var(--nz-addr-muted, #64748b);
+}
+
 .error {
   margin-top: 0.35rem;
   font-size: 0.82rem;
@@ -229,6 +237,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
   // or after selecting a street in a street-first query)
   private verifiedCandidates: VerifiedCandidate[] = [];
   private verifiedHeader: string | null = null;
+  private hasMoreMatches = false;
 
   private highlightedIndex = 0;
   private searchSeq = 0;
@@ -517,6 +526,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
           (a, b) =>
             a.rank - b.rank || b.corridor.leafCount - a.corridor.leafCount,
         );
+        if (realMatches.length > this.maxResults) this.hasMoreMatches = true;
         this.verifiedCandidates = realMatches.slice(0, this.maxResults);
         this.verifiedHeader = null;
         this.highlightedIndex = 0;
@@ -563,6 +573,7 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     const seq = ++this.searchSeq;
     this.verifiedCandidates = [];
     this.verifiedHeader = null;
+    this.hasMoreMatches = false;
     this.errorMsg = null;
 
     if (!raw.trim()) {
@@ -577,10 +588,13 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     if (!ok || seq !== this.searchSeq) return;
 
     const fetchLimit = Math.max(this.maxResults, this.probeLimit);
-    const result = await this.engine.search(raw, fetchLimit);
+    const result = await this.engine.search(raw, fetchLimit + 1);
     if (seq !== this.searchSeq) return;
 
     this.parsedQuery = result.parsed;
+    this.hasMoreMatches =
+      result.corridors.length >
+      (result.parsed.numberPart ? this.probeLimit : this.maxResults);
     this.corridors = result.corridors.slice(0, this.maxResults);
     this.highlightedIndex = 0;
     this.isOpen = true;
@@ -779,6 +793,13 @@ export class NZAddressSearchElement extends BaseHTMLElement {
         this.dropdownEl.appendChild(btn);
       });
 
+      if (this.hasMoreMatches) {
+        const footer = document.createElement("div");
+        footer.className = "footer";
+        footer.textContent = "More streets match — type suburb or town to narrow";
+        this.dropdownEl.appendChild(footer);
+      }
+
       this.dropdownEl.classList.remove("hidden");
       return;
     }
@@ -810,6 +831,12 @@ export class NZAddressSearchElement extends BaseHTMLElement {
         );
         this.dropdownEl.appendChild(btn);
       });
+      if (this.hasMoreMatches) {
+        const footer = document.createElement("div");
+        footer.className = "footer";
+        footer.textContent = "More streets match — type suburb or town to narrow";
+        this.dropdownEl.appendChild(footer);
+      }
       this.dropdownEl.classList.remove("hidden");
       return;
     }

@@ -1,6 +1,6 @@
 {
   "name": "@cosmkiwi/nz-address-elements",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Zero-dependency Web Component (<nz-address-search>) for React, Vue, Astro, and vanilla HTML",
   "type": "module",
   "main": "./dist/index.js",
@@ -40,7 +40,7 @@
     "directory": "packages/web-component"
   },
   "dependencies": {
-    "@cosmkiwi/nz-address": "workspace:*"
+    "@cosmkiwi/nz-address": "workspace:^"
   },
   "license": "MIT"
 }
