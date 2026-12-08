@@ -80,21 +80,31 @@ export async function packAddresses(
 
   console.log(`Reading LINZ address data from: ${csvPath}`);
 
-  let df = pl.readCSV(csvPath, {
-    columns: [
-      "address_id",
-      "address_number",
-      "address_number_suffix",
-      "unit",
-      "road_name",
-      "road_name_type",
-      "suburb_locality",
-      "town_city",
-      "territorial_authority",
-      "address_lifecycle",
-      "shape",
-    ],
-  });
+  const headerFd = fs.openSync(csvPath, "r");
+  const headerBuf = Buffer.alloc(4096);
+  const headerBytes = fs.readSync(headerFd, headerBuf, 0, headerBuf.length, 0);
+  fs.closeSync(headerFd);
+  const firstLine = headerBuf.toString("utf8", 0, headerBytes).split(/\r?\n/, 1)[0] || "";
+  const hasRoadNameSuffix = firstLine
+    .split(",")
+    .some((col) => col.replace(/^"|"$/g, "").trim() === "road_name_suffix");
+
+  const columns = [
+    "address_id",
+    "address_number",
+    "address_number_suffix",
+    "unit",
+    "road_name",
+    "road_name_type",
+    ...(hasRoadNameSuffix ? ["road_name_suffix"] : []),
+    "suburb_locality",
+    "town_city",
+    "territorial_authority",
+    "address_lifecycle",
+    "shape",
+  ];
+
+  let df = pl.readCSV(csvPath, { columns });
 
   console.log(`Total rows read from CSV: ${df.height.toLocaleString()}`);
 
@@ -122,10 +132,17 @@ export async function packAddresses(
   const roadTypeMap = new Map<string, number>();
   let nextTypeId = 1;
 
-  function getRoadTypeId(rawType: string): number {
-    const t = toTitleCase(rawType);
+  function getRoadTypeId(rawType: string, rawSuffix: string): number {
+    const t = [toTitleCase(rawType), toTitleCase(rawSuffix)]
+      .filter(Boolean)
+      .join(" ");
     if (!t) return 0;
     if (!roadTypeMap.has(t)) {
+      if (nextTypeId > 255) {
+        throw new Error(
+          `Road type dictionary overflow (>255 unique road_name_type + road_name_suffix combinations): "${t}"`,
+        );
+      }
       roadTypeMap.set(t, nextTypeId++);
     }
     return roadTypeMap.get(t)!;
@@ -173,7 +190,10 @@ export async function packAddresses(
       suburbMap.set(subKey, subMeta);
     }
 
-    const typeId = getRoadTypeId(String(row.road_name_type || ""));
+    const typeId = getRoadTypeId(
+      String(row.road_name_type || ""),
+      String(row.road_name_suffix || ""),
+    );
 
     let road = roadMap.get(searchKey);
     if (!road) {

@@ -25,12 +25,14 @@ describe("packer -> core round-trip", () => {
 
     try {
       const csv = [
-        "address_id,address_number,address_number_suffix,unit,road_name,road_name_type,suburb_locality,town_city,territorial_authority,address_lifecycle,shape",
-        '1,55,,,Cable,Street,Te Aro,Wellington,Wellington City,Current,"POINT (174.78167 -41.290659)"',
-        '2,60,,,Cable,Street,Te Aro,Wellington,Wellington City,Current,"POINT (174.78120 -41.291200)"',
-        '3,12,A,2,Māngere,Road,Ōtāhuhu,Auckland,Auckland,Current,"POINT (174.84210 -36.947200)"',
-        '4,100,,,10,State Highway,Kerikeri,Kerikeri,Far North District,Current,"POINT (173.95010 -35.226800)"',
-        '5,99,,,Old,Road,Te Aro,Wellington,Wellington City,Retired,"POINT (174.78000 -41.290000)"',
+        "address_id,address_number,address_number_suffix,unit,road_name,road_name_type,road_name_suffix,suburb_locality,town_city,territorial_authority,address_lifecycle,shape",
+        '1,55,,,Cable,Street,,Te Aro,Wellington,Wellington City,Current,"POINT (174.78167 -41.290659)"',
+        '2,60,,,Cable,Street,,Te Aro,Wellington,Wellington City,Current,"POINT (174.78120 -41.291200)"',
+        '3,12,A,2,Māngere,Road,,Ōtāhuhu,Auckland,Auckland,Current,"POINT (174.84210 -36.947200)"',
+        '4,100,,,10,State Highway,,Kerikeri,Kerikeri,Far North District,Current,"POINT (173.95010 -35.226800)"',
+        '5,99,,,Old,Road,,Te Aro,Wellington,Wellington City,Retired,"POINT (174.78000 -41.290000)"',
+        '6,72,,,Victoria,Street,West,Auckland Central,Auckland,Auckland,Current,"POINT (174.76220 -36.848460)"',
+        '7,10,,,Victoria,Street,East,Auckland Central,Auckland,Auckland,Current,"POINT (174.76610 -36.849200)"',
       ].join("\n");
 
       fs.writeFileSync(csvPath, csv, "utf8");
@@ -46,8 +48,8 @@ describe("packer -> core round-trip", () => {
       expect(manifest.version).toBe("3.2");
       expect(manifest.data_version).toBe("2026-12-TEST");
       expect(manifest.artifact_prefix).toBe("2026-12-TEST-1");
-      expect(manifest.addresses_count).toBe(4); // Retired row excluded
-      expect(manifest.road_names_count).toBe(3);
+      expect(manifest.addresses_count).toBe(6); // Retired row excluded
+      expect(manifest.road_names_count).toBe(4);
 
       // Verify SHA-256 & byte lengths in manifest.files
       for (const fileName of [
@@ -92,6 +94,24 @@ describe("packer -> core round-trip", () => {
       const shLeaves = await client.loadNumbers(sh.corridors[0]);
       const shResolved = resolveAddress(sh.corridors[0], shLeaves[0]);
       expect(shResolved.streetAddress).toBe("100 State Highway 10");
+
+      // Road name suffix check (Victoria Street West vs Victoria Street East)
+      const vicWest = await client.search("72 Victoria Street West", 5);
+      expect(vicWest.corridors.length).toBe(1);
+      expect(vicWest.corridors[0].roadType).toBe("Street West");
+      const vicWestLeaves = await client.loadNumbers(vicWest.corridors[0]);
+      const vicWestMatch = matchLeaves(vicWestLeaves, vicWest.parsed.numberPart!);
+      expect(vicWestMatch.exact?.label).toBe("72");
+      expect(
+        resolveAddress(vicWest.corridors[0], vicWestMatch.exact!).fullAddress,
+      ).toBe("72 Victoria Street West, Auckland Central, Auckland");
+
+      const vicAll = await client.search("Victoria Street Auckland", 5);
+      expect(vicAll.corridors.length).toBe(2);
+      expect(vicAll.corridors.map((c) => c.roadType).sort()).toEqual([
+        "Street East",
+        "Street West",
+      ]);
 
       // Reverse geocode check (~1m quantization accuracy)
       const rev = await client.reverseGeocode(-41.290659, 174.78167, {
