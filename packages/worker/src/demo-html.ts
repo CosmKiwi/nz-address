@@ -5,6 +5,7 @@ export function renderDemoHtml(basePath: string): string {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M16 6a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z' fill='%23fff'/%3E%3C/svg%3E" />
     <title>NZ Address — Local-First, Edge &amp; MCP | cosm.kiwi</title>
     <style>
       :root {
@@ -586,19 +587,26 @@ POST https://cosm.kiwi${cleanBase}/mcp</code></pre>
           runReverse();
         });
       });
-      document.getElementById("rev-geo").addEventListener("click", () => {
+      const revGeoBtn = document.getElementById("rev-geo");
+      revGeoBtn.addEventListener("click", () => {
         if (!navigator.geolocation) {
           revTelemetry.textContent = "Geolocation not supported in this browser.";
           return;
         }
+        revGeoBtn.disabled = true;
         revTelemetry.textContent = "Requesting browser location...";
         navigator.geolocation.getCurrentPosition(
           (pos) => {
+            revGeoBtn.disabled = false;
             revLat.value = pos.coords.latitude.toFixed(6);
             revLon.value = pos.coords.longitude.toFixed(6);
             runReverse();
           },
-          (err) => { revTelemetry.textContent = \`Geolocation error: \${err.message}\`; },
+          (err) => {
+            revGeoBtn.disabled = false;
+            revTelemetry.textContent = \`Geolocation error: \${err.message || "unavailable"}\`;
+          },
+          { enableHighAccuracy: true, timeout: 15000 },
         );
       });
 
