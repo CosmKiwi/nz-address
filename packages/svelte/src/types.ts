@@ -1,7 +1,9 @@
 import type { NZAddressSearch, ResolvedAddress } from "@cosmkiwi/nz-address";
 
+export type AddressSearchMode = "local" | "edge";
+
 export interface AddressTelemetry {
-  stage: "init" | "corridor-search" | "range-fetch";
+  stage: "init" | "corridor-search" | "range-fetch" | "edge-search";
   durationMs: number;
   byteLength?: number;
   fromCache?: boolean;
@@ -10,9 +12,18 @@ export interface AddressTelemetry {
 }
 
 export interface AddressCompleteProps {
-  /** Base URL where the 5 binary index files and manifest are hosted. */
+  /**
+   * Search execution mode:
+   * - `"local"` (default): downloads the ~1.9 MB binary street index once and uses HTTP 206 Range requests.
+   * - `"edge"`: 0 KB client index download; queries the Cloudflare Edge Worker `/api/search` endpoint.
+   * Automatically defaults to `"edge"` if `apiUrl` is provided.
+   */
+  mode?: AddressSearchMode;
+  /** Base URL for the Edge Worker API (default `"https://cosm.kiwi/nz-address/api"`). Implies `mode="edge"` when set. */
+  apiUrl?: string;
+  /** Base URL where the 5 binary index files and manifest are hosted (used in `"local"` mode). */
   cdnUrl?: string;
-  /** Optional pre-configured NZAddressSearch instance. */
+  /** Optional pre-configured NZAddressSearch instance (used in `"local"` mode). */
   client?: NZAddressSearch;
   /** Bound text value of the input. */
   value?: string;

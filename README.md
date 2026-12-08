@@ -76,7 +76,11 @@ bun install @cosmkiwi/nz-address-svelte
   }
 </script>
 
+<!-- Local client (~1.9 MB one-time index) -->
 <AddressComplete bind:value onSelect={handleSelect} />
+
+<!-- Or Edge Worker mode (0 KB client index download; pass apiUrl="..." to self-host) -->
+<AddressComplete mode="edge" bind:value onSelect={handleSelect} />
 ```
 
 ### 3. Vanilla HTML / React / Vue (`@cosmkiwi/nz-address-elements`)
@@ -88,6 +92,7 @@ bun install @cosmkiwi/nz-address-elements
 Or drop the standalone 32 KB bundle straight into plain HTML:
 
 ```html
+<!-- Local client (add mode="edge" for 0 KB client index download via the Edge Worker) -->
 <nz-address-search id="addr"></nz-address-search>
 <script
   type="module"

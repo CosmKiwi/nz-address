@@ -30,7 +30,14 @@ Requires `svelte` `^5.0.0`.
   }
 </script>
 
+<!-- Local client (~1.9 MB one-time index + HTTP 206 Range) -->
 <AddressComplete bind:value onSelect={handleSelect} />
+
+<!-- Edge Worker mode (0 KB client index download, queries Cloudflare Worker API) -->
+<AddressComplete mode="edge" bind:value onSelect={handleSelect} />
+
+<!-- Self-hosted Edge Worker (passing apiUrl automatically enables edge mode) -->
+<AddressComplete apiUrl="https://your-worker.example.com/api" bind:value onSelect={handleSelect} />
 ```
 
 ## Props
@@ -38,8 +45,10 @@ Requires `svelte` `^5.0.0`.
 | Prop | Type | Default | Description |
 |---|---|---|---|
 | `value` | `string` (bindable) | `""` | Current input text. |
-| `cdnUrl` | `string` | `https://cosm.kiwi/nz-address/data` | Base URL for binary index files (set to self-host). |
-| `client` | `NZAddressSearch` | — | Optional shared `NZAddressSearch` instance. |
+| `mode` | `"local" \| "edge"` | `"local"` (or `"edge"` if `apiUrl` is set) | `"local"` downloads the ~1.9 MB binary street index once and uses HTTP 206 Range requests. `"edge"` downloads 0 KB and queries the Cloudflare Worker `/api/search` endpoint. |
+| `apiUrl` | `string` | `https://cosm.kiwi/nz-address/api` | Base URL for the Edge Worker API (setting `apiUrl` automatically enables `"edge"` mode). |
+| `cdnUrl` | `string` | `https://cosm.kiwi/nz-address/data` | Base URL for binary index files in `"local"` mode (set to self-host). |
+| `client` | `NZAddressSearch` | — | Optional shared `NZAddressSearch` instance (`"local"` mode). |
 | `placeholder` | `string` | `"Enter a New Zealand address..."` | Input placeholder. |
 | `maxResults` | `number` | `8` | Max dropdown suggestions. |
 | `minVerifyChars` | `number` | `3` | Min road-name chars before Range-verifying numbered queries. |

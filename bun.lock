@@ -45,11 +45,11 @@
     },
     "packages/core": {
       "name": "@cosmkiwi/nz-address",
-      "version": "0.1.3",
+      "version": "0.1.4",
     },
     "packages/packer": {
       "name": "@cosmkiwi/nz-address-pack",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "bin": {
         "nz-address-pack": "./dist/cli.js",
       },
@@ -60,7 +60,7 @@
     },
     "packages/svelte": {
       "name": "@cosmkiwi/nz-address-svelte",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "dependencies": {
         "@cosmkiwi/nz-address": "workspace:^",
       },
@@ -70,7 +70,7 @@
     },
     "packages/web-component": {
       "name": "@cosmkiwi/nz-address-elements",
-      "version": "0.1.3",
+      "version": "0.1.4",
       "dependencies": {
         "@cosmkiwi/nz-address": "workspace:*",
       },

@@ -15,7 +15,11 @@ bun add @cosmkiwi/nz-address-elements
 Or drop the standalone 32 KB browser bundle straight into plain HTML:
 
 ```html
+<!-- Local client (~1.9 MB one-time index + HTTP 206 Range) -->
 <nz-address-search id="addr"></nz-address-search>
+
+<!-- Or Edge Worker mode (0 KB client index download) -->
+<!-- <nz-address-search id="addr" mode="edge"></nz-address-search> -->
 <script type="module" src="https://cosm.kiwi/nz-address/nz-address-search.bundle.js"></script>
 <script type="module">
   document.getElementById("addr").addEventListener("select", (e) => {
@@ -31,6 +35,7 @@ import "@cosmkiwi/nz-address-elements";
 ```
 
 ```html
+<!-- Local client mode -->
 <nz-address-search
   cdn-url="https://cosm.kiwi/nz-address/data"
   placeholder="Enter a New Zealand address..."
@@ -38,11 +43,18 @@ import "@cosmkiwi/nz-address-elements";
   min-verify-chars="3"
   probe-limit="16"
 ></nz-address-search>
+
+<!-- Edge Worker mode (0 KB client index download; omit api-url to use https://cosm.kiwi/nz-address/api) -->
+<nz-address-search
+  mode="edge"
+  api-url="https://cosm.kiwi/nz-address/api"
+  placeholder="Enter a New Zealand address..."
+></nz-address-search>
 ```
 
 ## Attributes & Events
 
-* **Attributes:** `cdn-url`, `placeholder`, `value`, `max-results` (default `8`), `min-verify-chars` (default `3`), `probe-limit` (default `16`), `disabled`.
+* **Attributes:** `mode` (`"local"` | `"edge"`, defaults to `"edge"` if `api-url` is set), `api-url` (default `https://cosm.kiwi/nz-address/api`), `cdn-url`, `placeholder`, `value`, `max-results` (default `8`), `min-verify-chars` (default `3`), `probe-limit` (default `16`), `disabled`.
 * **Events:**
   * `select` — `CustomEvent<ResolvedAddress>` fired when a verified LINZ address is chosen.
   * `telemetry` — `CustomEvent<NZAddressTelemetryEventDetail>` with Stage 1 ms & Stage 2 Range bytes.

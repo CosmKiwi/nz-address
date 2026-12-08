@@ -10,13 +10,28 @@ import {
   type ResolvedAddress,
 } from "@cosmkiwi/nz-address";
 
+export type NZAddressSearchMode = "local" | "edge";
+
 export interface NZAddressTelemetryEventDetail {
-  stage: "init" | "corridor-search" | "range-fetch";
+  stage: "init" | "corridor-search" | "range-fetch" | "edge-search";
   durationMs: number;
   byteLength?: number;
   fromCache?: boolean;
   resultCount?: number;
   query?: string;
+}
+
+const DEFAULT_API_URL = "https://cosm.kiwi/nz-address/api";
+
+interface EdgeSearchApiResponse {
+  parsed?: ParsedAddressQuery;
+  corridors?: CorridorResult[];
+  addresses?: ResolvedAddress[];
+  isNearestFallback?: boolean;
+  telemetry?: {
+    r2RangeBytes?: number;
+  };
+  error?: string;
 }
 
 interface VerifiedCandidate {
@@ -204,6 +219,8 @@ const BaseHTMLElement: typeof HTMLElement =
 
 export class NZAddressSearchElement extends BaseHTMLElement {
   static observedAttributes = [
+    "mode",
+    "api-url",
     "cdn-url",
     "placeholder",
     "max-results",
@@ -236,12 +253,15 @@ export class NZAddressSearchElement extends BaseHTMLElement {
   // Verified address candidates (populated via Range verification for numbered queries,
   // or after selecting a street in a street-first query)
   private verifiedCandidates: VerifiedCandidate[] = [];
+  private edgeAddresses: ResolvedAddress[] = [];
   private verifiedHeader: string | null = null;
+  private edgeHint: string | null = null;
   private hasMoreMatches = false;
 
   private highlightedIndex = 0;
   private searchSeq = 0;
   private verifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private edgeAbortController: AbortController | null = null;
   private mounted = false;
 
   constructor() {
@@ -249,6 +269,28 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     if (typeof this.attachShadow === "function") {
       this.attachShadow({ mode: "open" });
     }
+  }
+
+  get mode(): NZAddressSearchMode {
+    const attr = this.getAttribute("mode");
+    if (attr === "edge" || attr === "local") return attr;
+    return this.apiUrl ? "edge" : "local";
+  }
+  set mode(val: NZAddressSearchMode) {
+    this.setAttribute("mode", val);
+  }
+
+  get apiUrl(): string | undefined {
+    return this.getAttribute("api-url") ?? undefined;
+  }
+  set apiUrl(val: string | undefined) {
+    if (val) this.setAttribute("api-url", val);
+    else this.removeAttribute("api-url");
+  }
+
+  private get edgeSearchEndpoint(): string {
+    const base = (this.apiUrl || DEFAULT_API_URL).replace(/\/+$/, "");
+    return base.endsWith("/search") ? base : `${base}/search`;
   }
 
   get cdnUrl(): string | undefined {
@@ -366,11 +408,16 @@ export class NZAddressSearchElement extends BaseHTMLElement {
 
     this.clearBtnEl.addEventListener("click", () => {
       if (this.verifyTimer) clearTimeout(this.verifyTimer);
+      this.edgeAbortController?.abort();
+      this.edgeAbortController = null;
       this._value = "";
       this.corridors = [];
       this.verifiedCandidates = [];
+      this.edgeAddresses = [];
       this.verifiedHeader = null;
+      this.edgeHint = null;
       this.parsedQuery = null;
+      this.isLoadingNumbers = false;
       this.isOpen = false;
       this.inputEl.value = "";
       this.renderState();
@@ -383,11 +430,15 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     });
 
     this.inputEl.addEventListener("focus", () => {
-      void this.ensureInit();
+      if (this.mode === "local") {
+        void this.ensureInit();
+      }
       if (
+        this.edgeAddresses.length > 0 ||
         this.verifiedCandidates.length > 0 ||
         this.corridors.length > 0 ||
-        this.parsedQuery?.numberPart
+        this.parsedQuery?.numberPart ||
+        this.edgeHint
       ) {
         this.isOpen = true;
         this.renderState();
@@ -410,6 +461,15 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     }
 
     this.renderState();
+  }
+
+  disconnectedCallback() {
+    if (this.verifyTimer) {
+      clearTimeout(this.verifyTimer);
+      this.verifyTimer = null;
+    }
+    this.edgeAbortController?.abort();
+    this.edgeAbortController = null;
   }
 
   attributeChangedCallback(
@@ -443,6 +503,9 @@ export class NZAddressSearchElement extends BaseHTMLElement {
   }
 
   private getVisibleItemCount(): number {
+    if (this.edgeAddresses.length > 0) {
+      return this.edgeAddresses.length;
+    }
     if (this.verifiedCandidates.length > 0) {
       return this.verifiedCandidates.length;
     }
@@ -564,23 +627,117 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     }
   }
 
+  private async runEdgeSearch(seq: number, raw: string) {
+    const trimmed = raw.trim();
+    if (trimmed.length < 2) {
+      this.corridors = [];
+      this.edgeAddresses = [];
+      this.parsedQuery = null;
+      this.isOpen = false;
+      this.renderState();
+      return;
+    }
+
+    this.edgeAbortController?.abort();
+    const controller = new AbortController();
+    this.edgeAbortController = controller;
+    this.isLoadingNumbers = true;
+    this.renderState();
+    const t0 = performance.now();
+
+    try {
+      const url = `${this.edgeSearchEndpoint}?q=${encodeURIComponent(trimmed)}&limit=${encodeURIComponent(String(this.maxResults + 1))}`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (seq !== this.searchSeq) return;
+
+      const data = (await res.json()) as EdgeSearchApiResponse;
+      if (!res.ok) {
+        this.errorMsg = data.error || `Edge search failed (HTTP ${res.status})`;
+        return;
+      }
+
+      const durationMs = performance.now() - t0;
+      this.parsedQuery = data.parsed ?? null;
+      const addrs = data.addresses ?? [];
+      const corrs = data.corridors ?? [];
+
+      if (addrs.length > 0) {
+        this.edgeAddresses = addrs.slice(0, this.maxResults);
+        this.corridors = [];
+        this.verifiedHeader = data.isNearestFallback
+          ? "No exact match — nearest on street"
+          : null;
+        this.hasMoreMatches =
+          addrs.length > this.maxResults || corrs.length > this.maxResults;
+      } else {
+        this.edgeAddresses = [];
+        this.corridors = corrs.slice(0, this.maxResults);
+        this.verifiedHeader = null;
+        this.hasMoreMatches = corrs.length > this.maxResults;
+      }
+
+      this.highlightedIndex = 0;
+      this.isOpen = true;
+
+      this.emitTelemetry({
+        stage: "edge-search",
+        durationMs,
+        byteLength: data.telemetry?.r2RangeBytes,
+        resultCount: addrs.length > 0 ? addrs.length : corrs.length,
+        query: raw,
+      });
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") return;
+      if (seq === this.searchSeq) {
+        this.errorMsg =
+          err instanceof Error ? err.message : "Failed to query NZ address API";
+      }
+    } finally {
+      if (seq === this.searchSeq) {
+        this.isLoadingNumbers = false;
+        this.renderState();
+      }
+    }
+  }
+
   private async runSearch(raw: string) {
     if (this.verifyTimer) {
       clearTimeout(this.verifyTimer);
       this.verifyTimer = null;
     }
+    this.edgeAbortController?.abort();
+    this.edgeAbortController = null;
 
     const seq = ++this.searchSeq;
     this.verifiedCandidates = [];
+    this.edgeAddresses = [];
     this.verifiedHeader = null;
+    this.edgeHint = null;
     this.hasMoreMatches = false;
     this.errorMsg = null;
 
     if (!raw.trim()) {
       this.parsedQuery = null;
       this.corridors = [];
+      this.isLoadingNumbers = false;
       this.isOpen = false;
       this.renderState();
+      return;
+    }
+
+    if (this.mode === "edge") {
+      if (raw.trim().length < 2) {
+        this.corridors = [];
+        this.isLoadingNumbers = false;
+        this.isOpen = false;
+        this.renderState();
+        return;
+      }
+      this.verifyTimer = setTimeout(() => {
+        if (seq === this.searchSeq) {
+          void this.runEdgeSearch(seq, raw);
+        }
+      }, 140);
       return;
     }
 
@@ -625,6 +782,23 @@ export class NZAddressSearchElement extends BaseHTMLElement {
   }
 
   private async handleCorridorSelect(corridor: CorridorResult) {
+    if (this.mode === "edge") {
+      const street = formatCorridorStreet(corridor);
+      const locality = formatCorridorLocality(corridor);
+      this._value = locality ? `${street}, ${locality}` : street;
+      this.inputEl.value = this._value;
+      this.corridors = [];
+      this.edgeAddresses = [];
+      this.verifiedHeader = null;
+      this.edgeHint =
+        "Type a house number at the start to select an exact address";
+      this.isOpen = true;
+      this.renderState();
+      this.inputEl.focus();
+      requestAnimationFrame(() => this.inputEl.setSelectionRange(0, 0));
+      return;
+    }
+
     const seq = ++this.searchSeq;
     this.isLoadingNumbers = true;
     this.errorMsg = null;
@@ -683,11 +857,12 @@ export class NZAddressSearchElement extends BaseHTMLElement {
     }
   }
 
-  private commitSelection(corridor: CorridorResult, leaf: AddressLeaf) {
-    const resolved = resolveAddress(corridor, leaf);
+  private commitResolvedSelection(resolved: ResolvedAddress) {
     this._value = resolved.fullAddress;
     this.verifiedCandidates = [];
+    this.edgeAddresses = [];
     this.verifiedHeader = null;
+    this.edgeHint = null;
     this.corridors = [];
     this.parsedQuery = null;
     this.isOpen = false;
@@ -701,6 +876,10 @@ export class NZAddressSearchElement extends BaseHTMLElement {
         composed: true,
       }),
     );
+  }
+
+  private commitSelection(corridor: CorridorResult, leaf: AddressLeaf) {
+    this.commitResolvedSelection(resolveAddress(corridor, leaf));
   }
 
   private handleKeydown(e: KeyboardEvent) {
@@ -726,7 +905,10 @@ export class NZAddressSearchElement extends BaseHTMLElement {
       this.renderDropdown();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (this.verifiedCandidates.length > 0) {
+      if (this.edgeAddresses.length > 0) {
+        const picked = this.edgeAddresses[this.highlightedIndex];
+        if (picked) this.commitResolvedSelection(picked);
+      } else if (this.verifiedCandidates.length > 0) {
         const picked = this.verifiedCandidates[this.highlightedIndex];
         if (picked) this.commitSelection(picked.corridor, picked.leaf);
       } else {
@@ -769,6 +951,46 @@ export class NZAddressSearchElement extends BaseHTMLElement {
 
     if (this.isInitializing) {
       this.dropdownEl.innerHTML = `<div class="hint">Loading NZ street index (~2 MB)...</div>`;
+      this.dropdownEl.classList.remove("hidden");
+      return;
+    }
+
+    if (this.edgeHint) {
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.textContent = this.edgeHint;
+      this.dropdownEl.appendChild(hint);
+      this.dropdownEl.classList.remove("hidden");
+      return;
+    }
+
+    if (this.edgeAddresses.length > 0) {
+      if (this.verifiedHeader) {
+        const header = document.createElement("div");
+        header.className = "header";
+        header.textContent = this.verifiedHeader;
+        this.dropdownEl.appendChild(header);
+      }
+
+      this.edgeAddresses.forEach((addr, i) => {
+        const street = formatCorridorStreet(addr.corridor);
+        const locality = formatCorridorLocality(addr.corridor);
+        const btn = this.createOptionButton(
+          i,
+          `<strong>${escapeHtml(addr.leaf.label)}</strong> ${escapeHtml(street)}`,
+          escapeHtml(locality),
+          () => this.commitResolvedSelection(addr),
+        );
+        this.dropdownEl.appendChild(btn);
+      });
+
+      if (this.hasMoreMatches) {
+        const footer = document.createElement("div");
+        footer.className = "footer";
+        footer.textContent = "More streets match — type suburb or town to narrow";
+        this.dropdownEl.appendChild(footer);
+      }
+
       this.dropdownEl.classList.remove("hidden");
       return;
     }

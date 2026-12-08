@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import {
     NZAddressSearch,
     formatCorridorLocality,
@@ -8,8 +9,11 @@
     type AddressLeaf,
     type CorridorResult,
     type ParsedAddressQuery,
+    type ResolvedAddress,
   } from "@cosmkiwi/nz-address";
   import type { AddressCompleteProps } from "./types.js";
+
+  const DEFAULT_API_URL = "https://cosm.kiwi/nz-address/api";
 
   interface VerifiedCandidate {
     corridor: CorridorResult;
@@ -17,7 +21,20 @@
     rank: number; // 0 = exact, 1 = same base num (unit/suffix), 2 = prefix, 3 = nearest fallback
   }
 
+  interface EdgeSearchApiResponse {
+    parsed?: ParsedAddressQuery;
+    corridors?: CorridorResult[];
+    addresses?: ResolvedAddress[];
+    isNearestFallback?: boolean;
+    telemetry?: {
+      r2RangeBytes?: number;
+    };
+    error?: string;
+  }
+
   let {
+    mode,
+    apiUrl,
     cdnUrl,
     client,
     value = $bindable(""),
@@ -32,8 +49,18 @@
     onTelemetry,
   }: AddressCompleteProps = $props();
 
+  const effectiveMode = $derived(mode ?? (apiUrl ? "edge" : "local"));
+  const edgeSearchEndpoint = $derived.by(() => {
+    const base = (apiUrl || DEFAULT_API_URL).replace(/\/+$/, "");
+    return base.endsWith("/search") ? base : `${base}/search`;
+  });
+
   const listboxId = $derived(id ? `${id}-listbox` : "nz-address-listbox");
-  const engine = $derived(client ?? new NZAddressSearch({ cdnUrl }));
+  const engine = $derived(
+    effectiveMode === "local"
+      ? (client ?? new NZAddressSearch({ cdnUrl }))
+      : null,
+  );
 
   let inputEl = $state<HTMLInputElement | null>(null);
   let isOpen = $state(false);
@@ -44,18 +71,31 @@
   let parsedQuery = $state<ParsedAddressQuery | null>(null);
   let corridors = $state<CorridorResult[]>([]);
   let verifiedCandidates = $state<VerifiedCandidate[]>([]);
+  let edgeAddresses = $state<ResolvedAddress[]>([]);
   let verifiedHeader = $state<string | null>(null);
+  let edgeHint = $state<string | null>(null);
   let hasMoreMatches = $state(false);
 
   let highlightedIndex = $state(0);
   let searchSeq = 0;
   let verifyTimer: ReturnType<typeof setTimeout> | null = null;
+  let edgeAbortController: AbortController | null = null;
 
   const visibleItemCount = $derived(
-    verifiedCandidates.length > 0 ? verifiedCandidates.length : corridors.length,
+    edgeAddresses.length > 0
+      ? edgeAddresses.length
+      : verifiedCandidates.length > 0
+        ? verifiedCandidates.length
+        : corridors.length,
   );
 
+  onDestroy(() => {
+    if (verifyTimer) clearTimeout(verifyTimer);
+    edgeAbortController?.abort();
+  });
+
   async function ensureInit(): Promise<boolean> {
+    if (!engine) return true;
     if (engine.isReady) return true;
     isInitializing = true;
     errorMsg = null;
@@ -81,6 +121,7 @@
     candidateCorridors: CorridorResult[],
     numberPart: NonNullable<ParsedAddressQuery["numberPart"]>,
   ) {
+    if (!engine) return;
     isLoadingNumbers = true;
     const t0 = performance.now();
 
@@ -163,27 +204,114 @@
     }
   }
 
+  async function runEdgeSearch(seq: number, raw: string) {
+    const trimmed = raw.trim();
+    if (trimmed.length < 2) {
+      corridors = [];
+      edgeAddresses = [];
+      parsedQuery = null;
+      isOpen = false;
+      return;
+    }
+
+    edgeAbortController?.abort();
+    const controller = new AbortController();
+    edgeAbortController = controller;
+    isLoadingNumbers = true;
+    const t0 = performance.now();
+
+    try {
+      const url = `${edgeSearchEndpoint}?q=${encodeURIComponent(trimmed)}&limit=${encodeURIComponent(String(maxResults + 1))}`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (seq !== searchSeq) return;
+
+      const data = (await res.json()) as EdgeSearchApiResponse;
+      if (!res.ok) {
+        errorMsg = data.error || `Edge search failed (HTTP ${res.status})`;
+        return;
+      }
+
+      const durationMs = performance.now() - t0;
+      parsedQuery = data.parsed ?? null;
+      const addrs = data.addresses ?? [];
+      const corrs = data.corridors ?? [];
+
+      if (addrs.length > 0) {
+        edgeAddresses = addrs.slice(0, maxResults);
+        corridors = [];
+        verifiedHeader = data.isNearestFallback
+          ? "No exact match — nearest on street"
+          : null;
+        hasMoreMatches = addrs.length > maxResults || corrs.length > maxResults;
+      } else {
+        edgeAddresses = [];
+        corridors = corrs.slice(0, maxResults);
+        verifiedHeader = null;
+        hasMoreMatches = corrs.length > maxResults;
+      }
+
+      highlightedIndex = 0;
+      isOpen = true;
+
+      onTelemetry?.({
+        stage: "edge-search",
+        durationMs,
+        byteLength: data.telemetry?.r2RangeBytes,
+        resultCount: addrs.length > 0 ? addrs.length : corrs.length,
+        query: raw,
+      });
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") return;
+      if (seq === searchSeq) {
+        errorMsg =
+          err instanceof Error ? err.message : "Failed to query NZ address API";
+      }
+    } finally {
+      if (seq === searchSeq) isLoadingNumbers = false;
+    }
+  }
+
   async function runSearch(raw: string) {
     if (verifyTimer) {
       clearTimeout(verifyTimer);
       verifyTimer = null;
     }
+    edgeAbortController?.abort();
+    edgeAbortController = null;
 
     const seq = ++searchSeq;
     verifiedCandidates = [];
+    edgeAddresses = [];
     verifiedHeader = null;
+    edgeHint = null;
     hasMoreMatches = false;
     errorMsg = null;
 
     if (!raw.trim()) {
       parsedQuery = null;
       corridors = [];
+      isLoadingNumbers = false;
       isOpen = false;
       return;
     }
 
+    if (effectiveMode === "edge") {
+      if (raw.trim().length < 2) {
+        corridors = [];
+        isLoadingNumbers = false;
+        isOpen = false;
+        return;
+      }
+      verifyTimer = setTimeout(() => {
+        if (seq === searchSeq) {
+          void runEdgeSearch(seq, raw);
+        }
+      }, 140);
+      return;
+    }
+
     const ok = await ensureInit();
-    if (!ok || seq !== searchSeq) return;
+    if (!ok || !engine || seq !== searchSeq) return;
 
     const fetchLimit = Math.max(maxResults, probeLimit);
     const result = await engine.search(raw, fetchLimit + 1);
@@ -218,6 +346,23 @@
   }
 
   async function handleCorridorSelect(corridor: CorridorResult) {
+    if (effectiveMode === "edge") {
+      const street = formatCorridorStreet(corridor);
+      const locality = formatCorridorLocality(corridor);
+      value = locality ? `${street}, ${locality}` : street;
+      corridors = [];
+      edgeAddresses = [];
+      verifiedHeader = null;
+      edgeHint = "Type a house number at the start to select an exact address";
+      isOpen = true;
+      if (inputEl) {
+        inputEl.focus();
+        requestAnimationFrame(() => inputEl?.setSelectionRange(0, 0));
+      }
+      return;
+    }
+    if (!engine) return;
+
     const seq = ++searchSeq;
     isLoadingNumbers = true;
     errorMsg = null;
@@ -271,15 +416,20 @@
     }
   }
 
-  function commitSelection(corridor: CorridorResult, leaf: AddressLeaf) {
-    const resolved = resolveAddress(corridor, leaf);
+  function commitResolvedSelection(resolved: ResolvedAddress) {
     value = resolved.fullAddress;
     verifiedCandidates = [];
+    edgeAddresses = [];
     verifiedHeader = null;
+    edgeHint = null;
     corridors = [];
     parsedQuery = null;
     isOpen = false;
     onSelect?.(resolved);
+  }
+
+  function commitSelection(corridor: CorridorResult, leaf: AddressLeaf) {
+    commitResolvedSelection(resolveAddress(corridor, leaf));
   }
 
   function handleInput(e: Event) {
@@ -289,11 +439,15 @@
   }
 
   function handleFocus() {
-    void ensureInit();
+    if (effectiveMode === "local") {
+      void ensureInit();
+    }
     if (
+      edgeAddresses.length > 0 ||
       verifiedCandidates.length > 0 ||
       corridors.length > 0 ||
-      parsedQuery?.numberPart
+      parsedQuery?.numberPart ||
+      edgeHint
     ) {
       isOpen = true;
     }
@@ -319,7 +473,10 @@
         (highlightedIndex - 1 + visibleItemCount) % visibleItemCount;
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (verifiedCandidates.length > 0) {
+      if (edgeAddresses.length > 0) {
+        const picked = edgeAddresses[highlightedIndex];
+        if (picked) commitResolvedSelection(picked);
+      } else if (verifiedCandidates.length > 0) {
         const picked = verifiedCandidates[highlightedIndex];
         if (picked) commitSelection(picked.corridor, picked.leaf);
       } else {
@@ -369,11 +526,16 @@
         aria-label="Clear address"
         onclick={() => {
           if (verifyTimer) clearTimeout(verifyTimer);
+          edgeAbortController?.abort();
+          edgeAbortController = null;
           value = "";
           verifiedCandidates = [];
+          edgeAddresses = [];
           verifiedHeader = null;
+          edgeHint = null;
           corridors = [];
           parsedQuery = null;
+          isLoadingNumbers = false;
           isOpen = false;
           inputEl?.focus();
         }}
@@ -391,6 +553,38 @@
     <div id={listboxId} class="nz-addr-dropdown" role="listbox">
       {#if isInitializing}
         <div class="nz-addr-hint">Loading NZ street index (~2 MB)...</div>
+
+      {:else if edgeHint}
+        <div class="nz-addr-hint">{edgeHint}</div>
+
+      {:else if edgeAddresses.length > 0}
+        {#if verifiedHeader}
+          <div class="nz-addr-header">{verifiedHeader}</div>
+        {/if}
+        {#each edgeAddresses as addr, i (addr.fullAddress + ":" + i)}
+          <button
+            type="button"
+            role="option"
+            aria-selected={highlightedIndex === i}
+            class="nz-addr-option"
+            class:is-highlighted={highlightedIndex === i}
+            onmouseenter={() => (highlightedIndex = i)}
+            onmousedown={(e) => {
+              e.preventDefault();
+              commitResolvedSelection(addr);
+            }}
+          >
+            <span class="nz-addr-primary">
+              <strong>{addr.leaf.label}</strong> {formatCorridorStreet(addr.corridor)}
+            </span>
+            <span class="nz-addr-secondary">
+              {formatCorridorLocality(addr.corridor)}
+            </span>
+          </button>
+        {/each}
+        {#if hasMoreMatches}
+          <div class="nz-addr-footer">More streets match — type suburb or town to narrow</div>
+        {/if}
 
       {:else if verifiedCandidates.length > 0}
         {#if verifiedHeader}
